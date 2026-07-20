@@ -656,6 +656,11 @@ impl FrameStream {
                         x_padding,
                     ));
                     trace!(block_id, %pixel_format, width, height, "frame leader received");
+
+                    // Feed device timestamp into TimeSync for host clock calibration
+                    if let Some(ref mut ts) = self.time_sync {
+                        ts.update(timestamp, Instant::now());
+                    }
                 }
 
                 GvspPacket::Payload {
