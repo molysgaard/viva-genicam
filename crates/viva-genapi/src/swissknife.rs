@@ -307,14 +307,26 @@ fn eval_function(name: &str, args: &[f64]) -> Result<f64, EvalError> {
         "abs" => expect_args(name, args, 1).map(|a| a[0].abs()),
         "ceil" => expect_args(name, args, 1).map(|a| a[0].ceil()),
         "floor" => expect_args(name, args, 1).map(|a| a[0].floor()),
-        "round" => expect_args(name, args, 1).map(|a| a[0].round()),
         "trunc" => expect_args(name, args, 1).map(|a| a[0].trunc()),
         "ln" => expect_args(name, args, 1).map(|a| a[0].ln()),
-        "log" => expect_args(name, args, 1).map(|a| a[0].log10()),
+        "log" | "lg" => expect_args(name, args, 1).map(|a| a[0].log10()),
         "log10" => expect_args(name, args, 1).map(|a| a[0].log10()),
         "log2" => expect_args(name, args, 1).map(|a| a[0].log2()),
         "exp" => expect_args(name, args, 1).map(|a| a[0].exp()),
         "neg" => expect_args(name, args, 1).map(|a| -a[0]),
+        "round" => {
+            if args.is_empty() || args.len() > 2 {
+                return Err(EvalError::ArityMismatch {
+                    name: name.to_string(),
+                    expected: 2,
+                    got: args.len(),
+                });
+            }
+            let x = args[0];
+            let precision = if args.len() == 2 { args[1] as i32 } else { 0 };
+            let factor = 10f64.powi(precision);
+            Ok((x * factor).round() / factor)
+        }
         "sgn" | "sign" => expect_args(name, args, 1).map(|a| {
             if a[0] > 0.0 {
                 1.0
@@ -490,6 +502,10 @@ impl<'a> Lexer<'a> {
                     self.advance_by(2);
                     Ok(Token::LtLt)
                 }
+                Some(b'>') => {
+                    self.advance_by(2);
+                    Ok(Token::Ne)
+                }
                 _ => {
                     self.advance_by(1);
                     Ok(Token::Lt)
@@ -510,12 +526,13 @@ impl<'a> Lexer<'a> {
                 }
             },
             b'=' => {
+                // GenICam uses a single '=' for equality; also accept '=='.
                 if self.peek_next() == Some(b'=') {
                     self.advance_by(2);
-                    Ok(Token::EqEq)
                 } else {
-                    Err(ParseError::new("unexpected '=' (use '==' for equality)"))
+                    self.advance_by(1);
                 }
+                Ok(Token::EqEq)
             }
             b'!' => {
                 if self.peek_next() == Some(b'=') {
@@ -653,7 +670,7 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         self.pos += 1;
         while let Some(byte) = self.peek() {
-            if byte.is_ascii_alphanumeric() || byte == b'_' {
+            if byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.' {
                 self.pos += 1;
             } else {
                 break;

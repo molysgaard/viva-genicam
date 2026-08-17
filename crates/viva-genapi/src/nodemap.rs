@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet, hash_map::Entry as HashMapEntry};
 
 use tracing::{debug, trace, warn};
 use viva_genapi_xml::{
-    AccessMode, Addressing, EnumEntryDecl, EnumValueSrc, FloatEncoding, NodeDecl, PredicateRefs,
-    Visibility, XmlModel,
+    AccessMode, AddressTerm, Addressing, EnumEntryDecl, EnumValueSrc, FloatEncoding,
+    IntSwissKnifeTerm, NodeDecl, PredicateRefs, Visibility, XmlModel,
 };
 
 use crate::bitops::{extract, insert};
@@ -19,7 +19,7 @@ use crate::nodes::{
     IntConverterNode, IntegerNode, Node, SkNode, StringNode,
 };
 use crate::swissknife::{
-    EvalError as SkEvalError, collect_identifiers, evaluate as eval_ast, parse_expression,
+    AstNode, EvalError as SkEvalError, collect_identifiers, evaluate as eval_ast, parse_expression,
 };
 use crate::{GenApiError, RegisterIo, SkOutput};
 
@@ -38,19 +38,29 @@ fn register_addressing_dependency(
     node_name: &str,
     addressing: &Addressing,
 ) {
-    match addressing {
-        Addressing::Fixed { .. } => {}
-        Addressing::BySelector { selector, .. } => {
-            dependents
-                .entry(selector.clone())
-                .or_default()
-                .push(node_name.to_string());
-        }
-        Addressing::Indirect { p_address_node, .. } => {
-            dependents
-                .entry(p_address_node.clone())
-                .or_default()
-                .push(node_name.to_string());
+    for term in &addressing.terms {
+        match term {
+            AddressTerm::Fixed(_) => {}
+            AddressTerm::PAddress(node) => {
+                dependents
+                    .entry(node.clone())
+                    .or_default()
+                    .push(node_name.to_string());
+            }
+            AddressTerm::IntSwissKnife(sk) => {
+                for (_, provider) in &sk.variables {
+                    dependents
+                        .entry(provider.clone())
+                        .or_default()
+                        .push(node_name.to_string());
+                }
+            }
+            AddressTerm::PIndex { node, .. } => {
+                dependents
+                    .entry(node.clone())
+                    .or_default()
+                    .push(node_name.to_string());
+            }
         }
     }
 }
@@ -569,6 +579,9 @@ impl NodeMap {
                 SkOutput::Float => Err(GenApiError::Type(name.to_string())),
             };
         }
+        if matches!(self.nodes.get(name), Some(Node::IntConverter(_))) {
+            return self.get_int_converter(name, io);
+        }
         let node = self.get_integer_node(name)?;
         ensure_readable(&node.access, name)?;
         self.ensure_selectors(name, &node.selected_if, io)?;
@@ -612,6 +625,9 @@ impl NodeMap {
         value: i64,
         io: &dyn RegisterIo,
     ) -> Result<(), GenApiError> {
+        if matches!(self.nodes.get(name), Some(Node::IntConverter(_))) {
+            return self.set_int_converter(name, value, io);
+        }
         let node = self.get_integer_node(name)?;
         ensure_writable(&node.access, name)?;
         self.ensure_selectors(name, &node.selected_if, io)?;
@@ -677,6 +693,9 @@ impl NodeMap {
                 SkOutput::Integer => self.get_integer(name, io).map(|v| v as f64),
             };
         }
+        if matches!(self.nodes.get(name), Some(Node::Converter(_))) {
+            return self.get_converter(name, io);
+        }
         let node = self.get_float_node(name)?;
         ensure_readable(&node.access, name)?;
         self.ensure_selectors(name, &node.selected_if, io)?;
@@ -720,6 +739,9 @@ impl NodeMap {
         value: f64,
         io: &dyn RegisterIo,
     ) -> Result<(), GenApiError> {
+        if matches!(self.nodes.get(name), Some(Node::Converter(_))) {
+            return self.set_converter(name, value, io);
+        }
         let node = self.get_float_node(name)?;
         ensure_writable(&node.access, name)?;
         self.ensure_selectors(name, &node.selected_if, io)?;
@@ -1300,60 +1322,123 @@ impl NodeMap {
         addressing: &Addressing,
         io: &dyn RegisterIo,
     ) -> Result<(u64, u32), GenApiError> {
-        match addressing {
-            Addressing::Fixed { address, len } => Ok((*address, *len)),
-            Addressing::BySelector { selector, map } => {
-                let value = self.get_selector_value(selector, io)?;
-                if let Some((_, (address, len))) = map.iter().find(|(name, _)| name == &value) {
-                    let addr = *address;
-                    let len = *len;
-                    debug!(
-                        node = %node_name,
-                        selector = %selector,
-                        value = %value,
-                        address = format_args!("0x{addr:X}"),
-                        len,
-                        "resolve address via selector"
-                    );
-                    Ok((addr, len))
-                } else {
-                    Err(GenApiError::Unavailable(format!(
-                        "node '{node_name}' unavailable for selector '{selector}={value}'"
-                    )))
-                }
-            }
-            Addressing::Indirect {
-                p_address_node,
-                len,
-            } => {
-                let addr_value = self.get_integer(p_address_node, io)?;
-                if addr_value <= 0 {
-                    return Err(GenApiError::BadIndirectAddress {
+        let mut address: u64 = 0;
+        for term in &addressing.terms {
+            let contribution = match term {
+                AddressTerm::Fixed(value) => *value,
+                AddressTerm::PAddress(node) => {
+                    let mut stack = HashSet::new();
+                    let value = self.resolve_numeric(node, io, &mut stack)?;
+                    let addr_i64 = round_to_i64(node, value)?;
+                    if addr_i64 <= 0 {
+                        return Err(GenApiError::BadIndirectAddress {
+                            name: node_name.to_string(),
+                            addr: addr_i64,
+                        });
+                    }
+                    u64::try_from(addr_i64).map_err(|_| GenApiError::BadIndirectAddress {
                         name: node_name.to_string(),
-                        addr: addr_value,
-                    });
+                        addr: addr_i64,
+                    })?
                 }
-                let addr =
-                    u64::try_from(addr_value).map_err(|_| GenApiError::BadIndirectAddress {
+                AddressTerm::IntSwissKnife(sk) => {
+                    let value = self.evaluate_address_swissknife(sk, io)?;
+                    u64::try_from(value).map_err(|_| GenApiError::BadIndirectAddress {
                         name: node_name.to_string(),
-                        addr: addr_value,
+                        addr: value,
+                    })?
+                }
+                AddressTerm::PIndex { node, offset } => {
+                    let mut stack = HashSet::new();
+                    let index = round_to_i64(node, self.resolve_numeric(node, io, &mut stack)?)?;
+                    let offset = if *offset == 0 {
+                        addressing.len as i64
+                    } else {
+                        *offset as i64
+                    };
+                    let scaled = index.checked_mul(offset).ok_or_else(|| {
+                        GenApiError::BadIndirectAddress {
+                            name: node_name.to_string(),
+                            addr: index,
+                        }
                     })?;
-                if addr == 0 {
-                    return Err(GenApiError::BadIndirectAddress {
+                    u64::try_from(scaled).map_err(|_| GenApiError::BadIndirectAddress {
                         name: node_name.to_string(),
-                        addr: addr_value,
-                    });
+                        addr: scaled,
+                    })?
                 }
-                debug!(
-                    node = %node_name,
-                    source = %p_address_node,
-                    address = format_args!("0x{addr:X}"),
-                    len = *len,
-                    "resolve address via pAddress"
-                );
-                Ok((addr, *len))
-            }
+            };
+            address = address.checked_add(contribution).ok_or_else(|| {
+                GenApiError::BadIndirectAddress {
+                    name: node_name.to_string(),
+                    addr: contribution as i64,
+                }
+            })?;
         }
+        debug!(
+            node = %node_name,
+            address = format_args!("0x{address:X}"),
+            len = addressing.len,
+            "resolve address (sum of {} terms)",
+            addressing.terms.len()
+        );
+        Ok((address, addressing.len))
+    }
+
+    /// Evaluate an embedded `<IntSwissKnife>` address contribution.
+    fn evaluate_address_swissknife(
+        &self,
+        sk: &IntSwissKnifeTerm,
+        io: &dyn RegisterIo,
+    ) -> Result<i64, GenApiError> {
+        let ast = parse_expression(&sk.expr).map_err(|err| GenApiError::ExprParse {
+            name: sk.name.clone(),
+            msg: err.to_string(),
+        })?;
+        let mut values: HashMap<String, f64> = HashMap::new();
+        let mut stack = HashSet::new();
+        for (var, provider) in &sk.variables {
+            let value = self.resolve_numeric(provider, io, &mut stack)?;
+            values.insert(var.clone(), value);
+        }
+        let mut resolver = |ident: &str| -> Result<f64, SkEvalError> {
+            values
+                .get(ident)
+                .copied()
+                .ok_or_else(|| SkEvalError::UnknownVariable(ident.to_string()))
+        };
+        let value = match eval_ast(&ast, &mut resolver) {
+            Ok(value) => value,
+            Err(SkEvalError::UnknownVariable(var)) => {
+                return Err(GenApiError::UnknownVariable {
+                    name: sk.name.clone(),
+                    var,
+                });
+            }
+            Err(SkEvalError::DivisionByZero) => {
+                return Err(GenApiError::ExprEval {
+                    name: sk.name.clone(),
+                    msg: "division by zero".into(),
+                });
+            }
+            Err(SkEvalError::UnknownFunction(func)) => {
+                return Err(GenApiError::ExprEval {
+                    name: sk.name.clone(),
+                    msg: format!("unknown function: {func}"),
+                });
+            }
+            Err(SkEvalError::ArityMismatch {
+                name: func,
+                expected,
+                got,
+            }) => {
+                return Err(GenApiError::ExprEval {
+                    name: sk.name.clone(),
+                    msg: format!("function {func} expects {expected} args, got {got}"),
+                });
+            }
+        };
+        round_to_i64(&sk.name, value)
     }
 
     fn get_selector_value(
@@ -1622,6 +1707,133 @@ impl NodeMap {
         Ok(())
     }
 
+    /// Write a Converter feature (float) by evaluating `FormulaTo` (user→raw)
+    /// and writing the raw result to the converter's `pValue` node.
+    pub fn set_converter(
+        &mut self,
+        name: &str,
+        value: f64,
+        io: &dyn RegisterIo,
+    ) -> Result<(), GenApiError> {
+        let (ast, vars, p_value) = {
+            let node = self.get_converter_node(name)?;
+            (node.ast_to.clone(), node.vars_to.clone(), node.p_value.clone())
+        };
+        let raw = self.eval_formula_to(&ast, &vars, name, value, io)?;
+        self.write_float_target(&p_value, raw, io)?;
+        self.invalidate_dependents(name);
+        Ok(())
+    }
+
+    /// Write an IntConverter feature (integer) by evaluating `FormulaTo`
+    /// (user→raw) and writing the raw result to the converter's `pValue` node.
+    pub fn set_int_converter(
+        &mut self,
+        name: &str,
+        value: i64,
+        io: &dyn RegisterIo,
+    ) -> Result<(), GenApiError> {
+        let (ast, vars, p_value) = {
+            let node = self.get_int_converter_node(name)?;
+            (node.ast_to.clone(), node.vars_to.clone(), node.p_value.clone())
+        };
+        let raw = self.eval_formula_to(&ast, &vars, name, value as f64, io)?;
+        let raw_int = round_to_i64(name, raw)?;
+        self.write_integer_target(&p_value, raw_int, io)?;
+        self.invalidate_dependents(name);
+        Ok(())
+    }
+
+    /// Evaluate a `FormulaTo` (user → raw) with `FROM` bound to `value`.
+    fn eval_formula_to(
+        &self,
+        ast: &AstNode,
+        vars: &[(String, String)],
+        name: &str,
+        value: f64,
+        io: &dyn RegisterIo,
+    ) -> Result<f64, GenApiError> {
+        let mut values: HashMap<String, f64> = HashMap::new();
+        let mut stack = HashSet::new();
+        for (var, provider) in vars {
+            if var == "FROM" {
+                continue;
+            }
+            let v = self.resolve_numeric(provider, io, &mut stack)?;
+            values.insert(var.clone(), v);
+        }
+        values.insert("FROM".to_string(), value);
+        let mut resolver = |ident: &str| -> Result<f64, SkEvalError> {
+            values
+                .get(ident)
+                .copied()
+                .ok_or_else(|| SkEvalError::UnknownVariable(ident.to_string()))
+        };
+        match eval_ast(ast, &mut resolver) {
+            Ok(value) => Ok(value),
+            Err(SkEvalError::UnknownVariable(var)) => Err(GenApiError::UnknownVariable {
+                name: name.to_string(),
+                var,
+            }),
+            Err(SkEvalError::DivisionByZero) => Err(GenApiError::ExprEval {
+                name: name.to_string(),
+                msg: "division by zero".into(),
+            }),
+            Err(SkEvalError::UnknownFunction(func)) => Err(GenApiError::ExprEval {
+                name: name.to_string(),
+                msg: format!("unknown function: {func}"),
+            }),
+            Err(SkEvalError::ArityMismatch {
+                name: func,
+                expected,
+                got,
+            }) => Err(GenApiError::ExprEval {
+                name: name.to_string(),
+                msg: format!("function {func} expects {expected} args, got {got}"),
+            }),
+        }
+    }
+
+    /// Write a raw float value to a converter's `pValue` target node.
+    fn write_float_target(
+        &mut self,
+        target: &str,
+        value: f64,
+        io: &dyn RegisterIo,
+    ) -> Result<(), GenApiError> {
+        match self.nodes.get(target) {
+            Some(Node::Integer(_)) => {
+                let raw = round_to_i64(target, value)?;
+                self.set_integer(target, raw, io)
+            }
+            Some(Node::Float(_)) => self.set_float(target, value, io),
+            Some(Node::Converter(_)) => self.set_converter(target, value, io),
+            Some(Node::IntConverter(_)) => {
+                let raw = round_to_i64(target, value)?;
+                self.set_integer(target, raw, io)
+            }
+            Some(_) => Err(GenApiError::Type(target.to_string())),
+            None => Err(GenApiError::NodeNotFound(target.to_string())),
+        }
+    }
+
+    /// Write a raw integer value to a converter's `pValue` target node.
+    fn write_integer_target(
+        &mut self,
+        target: &str,
+        value: i64,
+        io: &dyn RegisterIo,
+    ) -> Result<(), GenApiError> {
+        match self.nodes.get(target) {
+            Some(Node::Integer(_)) => self.set_integer(target, value, io),
+            Some(Node::Float(_)) => self.set_float(target, value as f64, io),
+            Some(Node::IntConverter(_)) => self.set_integer(target, value, io),
+            Some(Node::Converter(_)) => self.set_converter(target, value as f64, io),
+            Some(_) => Err(GenApiError::Type(target.to_string())),
+            None => Err(GenApiError::NodeNotFound(target.to_string())),
+        }
+    }
+
     fn evaluate_converter(
         &self,
         node: &ConverterNode,
@@ -1639,7 +1851,7 @@ impl NodeMap {
         let result = (|| {
             // Build variable map for formula evaluation
             let mut values: HashMap<String, f64> = HashMap::new();
-            for (var, provider) in &node.vars_to {
+            for (var, provider) in &node.vars_from {
                 let value = self.resolve_numeric(provider, io, stack)?;
                 values.insert(var.clone(), value);
             }
@@ -1650,7 +1862,7 @@ impl NodeMap {
                     .copied()
                     .ok_or_else(|| SkEvalError::UnknownVariable(ident.to_string()))
             };
-            match eval_ast(&node.ast_to, &mut resolver) {
+            match eval_ast(&node.ast_from, &mut resolver) {
                 Ok(value) => {
                     debug!(node = %node.name, value, "evaluate Converter");
                     Ok(value)
@@ -1698,7 +1910,7 @@ impl NodeMap {
 
         let result = (|| {
             let mut values: HashMap<String, f64> = HashMap::new();
-            for (var, provider) in &node.vars_to {
+            for (var, provider) in &node.vars_from {
                 let value = self.resolve_numeric(provider, io, stack)?;
                 values.insert(var.clone(), value);
             }
@@ -1708,7 +1920,7 @@ impl NodeMap {
                     .copied()
                     .ok_or_else(|| SkEvalError::UnknownVariable(ident.to_string()))
             };
-            match eval_ast(&node.ast_to, &mut resolver) {
+            match eval_ast(&node.ast_from, &mut resolver) {
                 Ok(value) => {
                     let int_value = round_to_i64(&node.name, value)?;
                     debug!(node = %node.name, int_value, "evaluate IntConverter");

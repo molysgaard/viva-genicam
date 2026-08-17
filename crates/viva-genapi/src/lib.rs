@@ -53,16 +53,17 @@ mod tests {
                 <EnumEntry Name="Blue" Value="2" />
             </Enumeration>
             <Integer Name="Gain">
+                <IntSwissKnife Name="GainAddress">
+                    <pVariable Name="SEL">GainSelector</pVariable>
+                    <Formula>(SEL = 0) ? 0x310 : ((SEL = 1) ? 0x314 : 0x318)</Formula>
+                </IntSwissKnife>
                 <Length>2</Length>
                 <AccessMode>RW</AccessMode>
                 <Min>0</Min>
                 <Max>48</Max>
                 <pSelected>GainSelector</pSelected>
                 <Selected>All</Selected>
-                <Address>0x310</Address>
                 <Selected>Red</Selected>
-                <Address>0x314</Address>
-                <Selected>Blue</Selected>
             </Integer>
             <Boolean Name="GammaEnable">
                 <Address>0x400</Address>
@@ -196,6 +197,54 @@ mod tests {
         </RegisterDescription>
     "#;
 
+    const CONVERTER_FIXTURE: &str = r#"
+        <RegisterDescription SchemaMajorVersion="1" SchemaMinorVersion="0" SchemaSubMinorVersion="0">
+            <Integer Name="ShutterRaw">
+                <Address>0x1000</Address>
+                <Length>4</Length>
+                <AccessMode>RW</AccessMode>
+                <Min>0</Min>
+                <Max>1000000</Max>
+            </Integer>
+            <Integer Name="TimeBase">
+                <Address>0x1004</Address>
+                <Length>4</Length>
+                <AccessMode>RO</AccessMode>
+            </Integer>
+            <Converter Name="ShutterAbs">
+                <pVariable Name="TIMEBASE">TimeBase</pVariable>
+                <FormulaTo>FROM / TIMEBASE</FormulaTo>
+                <FormulaFrom>TO * TIMEBASE</FormulaFrom>
+                <pValue>ShutterRaw</pValue>
+                <Slope>Increasing</Slope>
+            </Converter>
+            <Float Name="ExposureTime">
+                <pValue>ShutterAbs</pValue>
+                <Min>0.0</Min>
+                <Max>100000.0</Max>
+            </Float>
+            <IntConverter Name="GainDb">
+                <pVariable Name="FACTOR">GainFactor</pVariable>
+                <FormulaTo>FROM * FACTOR</FormulaTo>
+                <FormulaFrom>TO / FACTOR</FormulaFrom>
+                <pValue>GainRaw</pValue>
+            </IntConverter>
+            <Integer Name="GainFactor">
+                <Value>10</Value>
+            </Integer>
+            <Integer Name="GainRaw">
+                <Address>0x1008</Address>
+                <Length>4</Length>
+                <AccessMode>RW</AccessMode>
+            </Integer>
+            <Integer Name="Gain">
+                <pValue>GainDb</pValue>
+                <Min>0</Min>
+                <Max>400</Max>
+            </Integer>
+        </RegisterDescription>
+    "#;
+
     #[derive(Default)]
     struct MockIo {
         regs: RefCell<HashMap<u64, Vec<u8>>>,
@@ -259,6 +308,11 @@ mod tests {
 
     fn build_bitfield_nodemap() -> NodeMap {
         let model = viva_genapi_xml::parse(BITFIELD_FIXTURE).expect("parse bitfield fixture");
+        NodeMap::from(model)
+    }
+
+    fn build_converter_nodemap() -> NodeMap {
+        let model = viva_genapi_xml::parse(CONVERTER_FIXTURE).expect("parse converter fixture");
         NodeMap::from(model)
     }
 
@@ -664,6 +718,102 @@ mod tests {
             other => panic!("unexpected error: {other:?}"),
         }
         assert_eq!(io.read_count(0x2000), 0);
+    }
+
+    #[test]
+    fn converter_read_uses_formula_from() {
+        let nodemap = build_converter_nodemap();
+        let io = MockIo::with_registers(&[
+            (0x1000, i64_to_bytes("ShutterRaw", 200, 4).unwrap()),
+            (0x1004, i64_to_bytes("TimeBase", 10, 4).unwrap()),
+            (0x1008, i64_to_bytes("GainRaw", 250, 4).unwrap()),
+        ]);
+
+        // FormulaFrom: TO * TIMEBASE  (raw → user)
+        let shutter = nodemap
+            .get_converter("ShutterAbs", &io)
+            .expect("read shutter");
+        assert_eq!(shutter, 2000.0);
+
+        // IntConverter FormulaFrom: TO / FACTOR  (raw → user)
+        let gain = nodemap
+            .get_int_converter("GainDb", &io)
+            .expect("read gain");
+        assert_eq!(gain, 25);
+    }
+
+    #[test]
+    fn converter_write_uses_formula_to() {
+        let mut nodemap = build_converter_nodemap();
+        let io = MockIo::with_registers(&[
+            (0x1000, i64_to_bytes("ShutterRaw", 200, 4).unwrap()),
+            (0x1004, i64_to_bytes("TimeBase", 10, 4).unwrap()),
+            (0x1008, i64_to_bytes("GainRaw", 250, 4).unwrap()),
+        ]);
+
+        // FormulaTo: FROM / TIMEBASE  (user → raw)
+        nodemap
+            .set_converter("ShutterAbs", 3000.0, &io)
+            .expect("write shutter");
+        assert_eq!(
+            io.read(0x1000, 4).expect("read raw shutter"),
+            i64_to_bytes("ShutterRaw", 300, 4).unwrap()
+        );
+
+        // IntConverter FormulaTo: FROM * FACTOR  (user → raw)
+        nodemap
+            .set_int_converter("GainDb", 40, &io)
+            .expect("write gain");
+        assert_eq!(
+            io.read(0x1008, 4).expect("read raw gain"),
+            i64_to_bytes("GainRaw", 400, 4).unwrap()
+        );
+    }
+
+    #[test]
+    fn float_through_converter_pvalue_chain() {
+        let mut nodemap = build_converter_nodemap();
+        let io = MockIo::with_registers(&[
+            (0x1000, i64_to_bytes("ShutterRaw", 200, 4).unwrap()),
+            (0x1004, i64_to_bytes("TimeBase", 10, 4).unwrap()),
+            (0x1008, i64_to_bytes("GainRaw", 250, 4).unwrap()),
+        ]);
+
+        // Float.pValue → Converter: read should follow the chain.
+        let exposure = nodemap
+            .get_float("ExposureTime", &io)
+            .expect("read exposure");
+        assert_eq!(exposure, 2000.0);
+
+        // Float.pValue → Converter: write should follow the chain.
+        nodemap
+            .set_float("ExposureTime", 3000.0, &io)
+            .expect("write exposure");
+        assert_eq!(
+            io.read(0x1000, 4).expect("read raw shutter"),
+            i64_to_bytes("ShutterRaw", 300, 4).unwrap()
+        );
+    }
+
+    #[test]
+    fn integer_through_int_converter_pvalue_chain() {
+        let mut nodemap = build_converter_nodemap();
+        let io = MockIo::with_registers(&[
+            (0x1000, i64_to_bytes("ShutterRaw", 200, 4).unwrap()),
+            (0x1004, i64_to_bytes("TimeBase", 10, 4).unwrap()),
+            (0x1008, i64_to_bytes("GainRaw", 250, 4).unwrap()),
+        ]);
+
+        // Integer.pValue → IntConverter: read follows the chain.
+        let gain = nodemap.get_integer("Gain", &io).expect("read gain");
+        assert_eq!(gain, 25);
+
+        // Integer.pValue → IntConverter: write follows the chain.
+        nodemap.set_integer("Gain", 40, &io).expect("write gain");
+        assert_eq!(
+            io.read(0x1008, 4).expect("read raw gain"),
+            i64_to_bytes("GainRaw", 400, 4).unwrap()
+        );
     }
 
     #[test]
