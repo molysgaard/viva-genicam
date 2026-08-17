@@ -8,7 +8,7 @@
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
-use super::{handle_addressing_empty, handle_addressing_start};
+use super::{bitfield_bounds, handle_addressing_empty, handle_addressing_start, parse_sign};
 use crate::builders::{AddressingBuilder, BitfieldBuilder};
 use crate::util::{attribute_value_required, parse_u64, read_text_start, skip_element};
 use crate::{AccessMode, ByteOrder, NodeDecl, NodeMeta, PredicateRefs, XmlError};
@@ -183,30 +183,3 @@ fn parse_bit_index(text: &str) -> Result<u32, XmlError> {
     u32::try_from(value).map_err(|_| XmlError::Invalid(format!("bit index out of range: {value}")))
 }
 
-fn parse_sign(text: &str) -> Result<bool, XmlError> {
-    match text.trim().to_ascii_lowercase().as_str() {
-        "signed" => Ok(true),
-        "unsigned" => Ok(false),
-        other => Err(XmlError::Invalid(format!("unknown Sign value: {other}"))),
-    }
-}
-
-/// Compute the `[min, max]` range for a bitfield of the given width and sign.
-fn bitfield_bounds(bit_length: u16, signed: bool) -> (i64, i64) {
-    let n = bit_length as u32;
-    if n == 0 {
-        return (0, 0);
-    }
-    if signed {
-        if n >= 64 {
-            (i64::MIN, i64::MAX)
-        } else {
-            let half = 1i64 << (n - 1);
-            (-half, half - 1)
-        }
-    } else if n >= 63 {
-        (0, i64::MAX)
-    } else {
-        (0, (1i64 << n) - 1)
-    }
-}

@@ -281,6 +281,35 @@ pub fn handle_addressing_start(
     }
 }
 
+/// Parse a `<Sign>` element value into a signedness flag.
+pub(crate) fn parse_sign(text: &str) -> Result<bool, XmlError> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "signed" => Ok(true),
+        "unsigned" => Ok(false),
+        other => Err(XmlError::Invalid(format!("unknown Sign value: {other}"))),
+    }
+}
+
+/// Compute the `[min, max]` range for a bitfield of the given width and sign.
+pub(crate) fn bitfield_bounds(bit_length: u16, signed: bool) -> (i64, i64) {
+    let n = bit_length as u32;
+    if n == 0 {
+        return (0, 0);
+    }
+    if signed {
+        if n >= 64 {
+            (i64::MIN, i64::MAX)
+        } else {
+            let half = 1i64 << (n - 1);
+            (-half, half - 1)
+        }
+    } else if n >= 63 {
+        (0, i64::MAX)
+    } else {
+        (0, (1i64 << n) - 1)
+    }
+}
+
 /// Accumulates metadata fields during node parsing.
 #[derive(Debug, Default)]
 pub struct NodeMetaBuilder {

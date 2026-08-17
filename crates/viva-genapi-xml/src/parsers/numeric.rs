@@ -5,10 +5,10 @@ use quick_xml::events::{BytesStart, Event};
 
 use super::{
     NodeMetaBuilder, SelectorState, TAG_BIT, TAG_BYTE_ORDER, TAG_ENDIANESS, TAG_ENDIANNESS,
-    TAG_LSB, TAG_MASK, TAG_MSB, TAG_P_ADDRESS, TAG_VALUE, handle_addressing_empty,
+    TAG_LSB, TAG_MASK, TAG_MSB, TAG_P_ADDRESS, TAG_VALUE, bitfield_bounds, handle_addressing_empty,
     handle_addressing_start, handle_p_selected_empty, handle_p_selected_start,
     handle_predicate_start, handle_selected_empty, handle_selected_start,
-    parse_int_swiss_knife_term,
+    parse_int_swiss_knife_term, parse_sign,
 };
 use crate::builders::{AddressingBuilder, BitfieldBuilder, addressing_lengths};
 use crate::util::{
@@ -36,6 +36,7 @@ pub fn parse_integer(
     let mut access = AccessMode::RW;
     let mut min = None;
     let mut max = None;
+    let mut sign = false;
     let mut inc = None;
     let mut unit = None;
     let mut pvalue = None;
@@ -137,6 +138,10 @@ pub fn parse_integer(
                 b"Max" => {
                     let text = read_text_start(reader, e)?;
                     max = Some(parse_i64(&text)?);
+                }
+                b"Sign" => {
+                    let text = read_text_start(reader, e)?;
+                    sign = parse_sign(&text)?;
                 }
                 b"Inc" => {
                     let text = read_text_start(reader, e)?;
@@ -266,10 +271,6 @@ pub fn parse_integer(
         buf.clear();
     }
 
-    // Min/Max are optional per GenICam standard; use full-range defaults.
-    let min = min.unwrap_or(i64::MIN);
-    let max = max.unwrap_or(i64::MAX);
-
     // Addressing is optional: nodes may delegate via pValue, have a static
     // Value, or appear as pure UI features without register backing.
     let (addressing, len, bitfield) = if let Ok(addr) = addressing.finalize(&name, Some(4)) {
@@ -283,6 +284,17 @@ pub fn parse_integer(
     } else {
         // No register backing (pValue delegation, static Value, etc.)
         (None, 4, bitfield.finish(&name, &[4]).ok().flatten())
+    };
+
+    // Min/Max: explicit <Min>/<Max> win; otherwise derive from the bitfield
+    // (respecting <Sign>) or fall back to the full-range default.
+    let (min, max) = if min.is_some() && max.is_some() {
+        (min.unwrap(), max.unwrap())
+    } else if let Some(bf) = &bitfield {
+        let (dmin, dmax) = bitfield_bounds(bf.bit_length, sign);
+        (min.unwrap_or(dmin), max.unwrap_or(dmax))
+    } else {
+        (min.unwrap_or(i64::MIN), max.unwrap_or(i64::MAX))
     };
     let (selectors, selected_if) = selector_state.into_parts();
 
