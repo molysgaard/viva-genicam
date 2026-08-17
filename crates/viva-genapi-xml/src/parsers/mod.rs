@@ -11,7 +11,7 @@ pub use control::{parse_category, parse_category_empty, parse_command, parse_com
 pub use converter::{parse_converter, parse_int_converter, parse_string};
 pub use numeric::{parse_float, parse_integer};
 pub use struct_reg::parse_struct_reg;
-pub use swissknife::parse_swissknife;
+pub use swissknife::{parse_int_swiss_knife_term, parse_swissknife};
 pub use symbolic::{parse_boolean, parse_enum};
 
 use quick_xml::Reader;
@@ -249,6 +249,23 @@ pub fn handle_addressing_start(
             let target = text.trim();
             if !target.is_empty() {
                 addressing.set_p_address_node(target);
+            }
+            Ok(true)
+        }
+        b"IntSwissKnife" => {
+            let term = parse_int_swiss_knife_term(reader, event.clone())?;
+            addressing.add_int_swiss_knife(term);
+            Ok(true)
+        }
+        b"pIndex" => {
+            let offset = attribute_value(event, b"Offset")?
+                .map(|v| parse_u64(&v))
+                .transpose()?
+                .unwrap_or(0);
+            let text = read_text_start(reader, event)?;
+            let target = text.trim();
+            if !target.is_empty() {
+                addressing.add_p_index(target, offset);
             }
             Ok(true)
         }

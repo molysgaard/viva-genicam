@@ -213,24 +213,46 @@ impl AccessMode {
 }
 
 /// Register addressing metadata for a node.
+///
+/// Per GenApi §2.8.3 the effective address is the **sum** of all declared
+/// address entries (`<Address>`, `<pAddress>`, `<IntSwissKnife>`, `<pIndex>`),
+/// so this is a struct carrying an ordered term list rather than a
+/// mutually-exclusive enum.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Addressing {
-    /// Node uses a fixed register block regardless of selector state.
-    Fixed { address: u64, len: u32 },
-    /// Node switches between register blocks based on a selector value.
-    BySelector {
-        /// Name of the selector node controlling the address.
-        selector: String,
-        /// Mapping of selector value to `(address, length)` pair.
-        map: Vec<(String, (u64, u32))>,
+pub struct Addressing {
+    /// Ordered address contributions; the effective address is their sum.
+    pub terms: Vec<AddressTerm>,
+    /// Length of the target register block in bytes.
+    pub len: u32,
+}
+
+/// A single contribution to a register address (GenApi §2.8.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AddressTerm {
+    /// A literal `<Address>` value.
+    Fixed(u64),
+    /// A `<pAddress>` node contributing its current integer value.
+    PAddress(String),
+    /// An embedded `<IntSwissKnife>` computing a contribution from variables.
+    IntSwissKnife(IntSwissKnifeTerm),
+    /// A `<pIndex>` node contributing `value * offset`.
+    PIndex {
+        /// Node providing the index value.
+        node: String,
+        /// Multiplier applied to the index value (defaults to register length).
+        offset: u64,
     },
-    /// Node resolves its register block through another node providing the address.
-    Indirect {
-        /// Node providing the register address at runtime.
-        p_address_node: String,
-        /// Length of the target register block in bytes.
-        len: u32,
-    },
+}
+
+/// An embedded `<IntSwissKnife>` used as an address contribution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntSwissKnifeTerm {
+    /// Node name, for diagnostics.
+    pub name: String,
+    /// Raw formula text (evaluated at runtime).
+    pub expr: String,
+    /// Mapping of formula variables to provider node names.
+    pub variables: Vec<(String, String)>,
 }
 
 /// Byte order used to interpret a multi-byte register payload.
@@ -1032,7 +1054,10 @@ mod tests {
             } => {
                 assert_eq!(name, "RegAddr");
                 assert!(
-                    matches!(addressing, Some(Addressing::Fixed { address, len }) if *address == 0x2000 && *len == 4)
+                    matches!(
+                        addressing,
+                        Some(Addressing { terms, len }) if *len == 4 && terms == &[AddressTerm::Fixed(0x2000)]
+                    )
                 );
             }
             other => panic!("unexpected node: {other:?}"),
@@ -1043,18 +1068,60 @@ mod tests {
             } => {
                 assert_eq!(name, "Gain");
                 match addressing {
-                    Some(Addressing::Indirect {
-                        p_address_node,
-                        len,
-                    }) => {
-                        assert_eq!(p_address_node, "RegAddr");
+                    Some(Addressing { terms, len }) => {
+                        // GenApi §2.8.3: fixed <Address> and <pAddress> sum.
                         assert_eq!(*len, 4);
+                        assert!(terms.contains(&AddressTerm::Fixed(0xFFFF)));
+                        assert!(terms.contains(&AddressTerm::PAddress("RegAddr".to_string())));
                     }
-                    other => panic!("expected indirect addressing, got {other:?}"),
+                    other => panic!("expected addressing, got {other:?}"),
                 }
             }
             other => panic!("unexpected node: {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_additive_addressing_sums_terms() {
+        const XML: &str = r#"
+            <RegisterDescription SchemaMajorVersion="1" SchemaMinorVersion="0" SchemaSubMinorVersion="0">
+                <IntSwissKnife Name="Offset">
+                    <pVariable Name="INDEX">Selector</pVariable>
+                    <Formula>INDEX * 4</Formula>
+                </IntSwissKnife>
+                <Integer Name="Base">
+                    <Value>0x3000</Value>
+                </Integer>
+                <Integer Name="Gain">
+                    <Address>0x04</Address>
+                    <pAddress>Base</pAddress>
+                    <pAddress>Offset</pAddress>
+                    <Length>4</Length>
+                    <AccessMode>RW</AccessMode>
+                </Integer>
+            </RegisterDescription>
+        "#;
+
+        let model = parse(XML).expect("parse additive xml");
+        let gain = model
+            .nodes
+            .iter()
+            .find_map(|n| match n {
+                NodeDecl::Integer { name, addressing, .. } if name == "Gain" => {
+                    Some(addressing.as_ref().unwrap())
+                }
+                _ => None,
+            })
+            .expect("Gain node");
+        assert_eq!(gain.len, 4);
+        assert_eq!(
+            gain.terms,
+            vec![
+                AddressTerm::Fixed(0x04),
+                AddressTerm::PAddress("Base".to_string()),
+                AddressTerm::PAddress("Offset".to_string()),
+            ]
+        );
     }
 
     #[test]
@@ -1092,7 +1159,10 @@ mod tests {
                 ..
             } => {
                 assert!(
-                    matches!(addressing, Some(Addressing::Indirect { .. })),
+                    matches!(
+                        addressing,
+                        Some(Addressing { terms, .. }) if terms == &[AddressTerm::PAddress("RegAddr".to_string())]
+                    ),
                     "expected indirect addressing"
                 );
                 assert_eq!(*encoding, FloatEncoding::ScaledInteger);

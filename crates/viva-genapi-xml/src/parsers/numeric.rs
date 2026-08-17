@@ -8,6 +8,7 @@ use super::{
     TAG_LSB, TAG_MASK, TAG_MSB, TAG_P_ADDRESS, TAG_VALUE, handle_addressing_empty,
     handle_addressing_start, handle_p_selected_empty, handle_p_selected_start,
     handle_predicate_start, handle_selected_empty, handle_selected_start,
+    parse_int_swiss_knife_term,
 };
 use crate::builders::{AddressingBuilder, BitfieldBuilder, addressing_lengths};
 use crate::util::{
@@ -86,6 +87,21 @@ pub fn parse_integer(
                     let target = text.trim();
                     if !target.is_empty() {
                         addressing.set_p_address_node(target);
+                    }
+                }
+                b"IntSwissKnife" => {
+                    let term = parse_int_swiss_knife_term(reader, e.clone())?;
+                    addressing.add_int_swiss_knife(term);
+                }
+                b"pIndex" => {
+                    let offset = attribute_value(e, b"Offset")?
+                        .map(|v| parse_u64(&v))
+                        .transpose()?
+                        .unwrap_or(0);
+                    let text = read_text_start(reader, e)?;
+                    let target = text.trim();
+                    if !target.is_empty() {
+                        addressing.add_p_index(target, offset);
                     }
                 }
                 b"Length" => {
@@ -473,17 +489,13 @@ pub fn parse_float(
 /// cameras, and silently decoding their bytes as IEEE 754 would corrupt the
 /// value) or for `BySelector` whose branches disagree on length.
 fn addressing_primary_length(addr: &crate::Addressing) -> Option<u32> {
-    match addr {
-        crate::Addressing::Fixed { len, .. } => Some(*len),
-        crate::Addressing::Indirect { .. } => None,
-        crate::Addressing::BySelector { map, .. } => {
-            let mut iter = map.iter().map(|(_, (_, len))| *len);
-            let first = iter.next()?;
-            if iter.all(|l| l == first) {
-                Some(first)
-            } else {
-                None
-            }
-        }
+    if addr
+        .terms
+        .iter()
+        .all(|t| matches!(t, crate::AddressTerm::Fixed(_)))
+    {
+        Some(addr.len)
+    } else {
+        None
     }
 }

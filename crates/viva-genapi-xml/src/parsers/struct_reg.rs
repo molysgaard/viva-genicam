@@ -8,7 +8,8 @@ use quick_xml::events::{BytesStart, Event};
 
 use crate::util::{attribute_value_required, parse_u64, read_text_start, skip_element};
 use crate::{
-    AccessMode, Addressing, BitField, ByteOrder, NodeDecl, NodeMeta, PredicateRefs, XmlError,
+    AccessMode, AddressTerm, Addressing, BitField, ByteOrder, NodeDecl, NodeMeta, PredicateRefs,
+    XmlError,
 };
 
 /// Parse a `<StructReg>` element, producing one `NodeDecl::Integer` per `<StructEntry>`.
@@ -62,8 +63,8 @@ pub fn parse_struct_reg(
     }
 
     let addr = address.unwrap_or(0);
-    let addressing = Addressing::Fixed {
-        address: addr,
+    let addressing = Addressing {
+        terms: vec![AddressTerm::Fixed(addr)],
         len: length,
     };
 

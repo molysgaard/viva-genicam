@@ -1,73 +1,31 @@
 //! Builder types for constructing addressing and bitfield metadata.
 
-use tracing::warn;
-
-use crate::{Addressing, BitField, ByteOrder, XmlError};
+use crate::{AddressTerm, Addressing, BitField, ByteOrder, IntSwissKnifeTerm, XmlError};
 
 /// Builder for collecting address-related elements during parsing.
 #[derive(Debug, Default)]
 pub struct AddressingBuilder {
-    pub(crate) fixed_address: Option<u64>,
+    pub(crate) terms: Vec<AddressTerm>,
     pub(crate) length: Option<u32>,
-    pub(crate) selector: Option<String>,
-    pub(crate) entries: Vec<AddressEntry>,
-    pub(crate) pending_value: Option<String>,
-    pub(crate) pending_len: Option<u32>,
-    pub(crate) p_address_node: Option<String>,
-}
-
-/// A single selector-to-address mapping entry.
-#[derive(Debug, Clone)]
-pub struct AddressEntry {
-    pub value: String,
-    pub address: u64,
-    pub len: Option<u32>,
 }
 
 impl AddressingBuilder {
     /// Create a new builder with the node name for error messages.
     pub fn new(_node: &str) -> Self {
-        Self {
-            fixed_address: None,
-            length: None,
-            selector: None,
-            entries: Vec::new(),
-            pending_value: None,
-            pending_len: None,
-            p_address_node: None,
-        }
+        Self::default()
     }
 
-    /// Finalize the builder into an [`Addressing`] variant using default length 0.
-    ///
-    /// This is useful for StringReg nodes where the length is optional and can
-    /// default to the full register.
+    /// Finalize into an [`Addressing`] value using default length 0.
     pub fn build(self) -> Addressing {
-        let len = self.length.unwrap_or(0);
-        if let Some(p_address_node) = self.p_address_node {
-            Addressing::Indirect {
-                p_address_node,
-                len,
-            }
-        } else if let Some(address) = self.fixed_address {
-            Addressing::Fixed { address, len }
-        } else if !self.entries.is_empty() {
-            let selector = self.selector.unwrap_or_default();
-            let map = self
-                .entries
-                .iter()
-                .map(|e| (e.value.clone(), (e.address, e.len.unwrap_or(len))))
-                .collect();
-            Addressing::BySelector { selector, map }
-        } else {
-            // Return fixed with zero address if nothing specified
-            Addressing::Fixed { address: 0, len }
+        Addressing {
+            terms: self.terms,
+            len: self.length.unwrap_or(0),
         }
     }
 
-    /// Set a fixed register address.
+    /// Add a fixed register address contribution.
     pub fn set_fixed_address(&mut self, address: u64) {
-        self.fixed_address = Some(address);
+        self.terms.push(AddressTerm::Fixed(address));
     }
 
     /// Set the register length in bytes.
@@ -75,110 +33,62 @@ impl AddressingBuilder {
         self.length = Some(len);
     }
 
-    /// Set an indirect address provider node.
+    /// Add an indirect address provider node contribution.
     pub fn set_p_address_node(&mut self, node: &str) {
-        self.p_address_node = Some(node.to_string());
+        self.terms.push(AddressTerm::PAddress(node.to_string()));
     }
 
-    /// Register a selector node for address switching.
-    pub fn register_selector(&mut self, selector: &str) {
-        if self.selector.is_none() {
-            self.selector = Some(selector.to_string());
-        }
+    /// Add an embedded `<IntSwissKnife>` address contribution.
+    pub fn add_int_swiss_knife(&mut self, term: IntSwissKnifeTerm) {
+        self.terms.push(AddressTerm::IntSwissKnife(term));
     }
 
-    /// Push a selector value for the next address attachment.
-    pub fn push_selected_value(&mut self, value: String) {
-        self.pending_value = Some(value);
-        self.pending_len = None;
+    /// Add a `<pIndex>` contribution with the given offset multiplier.
+    pub fn add_p_index(&mut self, node: &str, offset: u64) {
+        self.terms.push(AddressTerm::PIndex {
+            node: node.to_string(),
+            offset,
+        });
     }
 
-    /// Apply a length value, either to the pending selector entry or globally.
+    /// Compatibility no-op: selector relationships are tracked separately via
+    /// `SelectorState`, not through an address table.
+    pub fn register_selector(&mut self, _selector: &str) {}
+
+    /// Compatibility no-op (see [`Self::register_selector`]).
+    pub fn push_selected_value(&mut self, _value: String) {}
+
+    /// Apply a length value globally.
     pub fn apply_length(&mut self, len: u32) {
-        if self.pending_value.is_some() {
-            self.pending_len = Some(len);
-        } else {
+        self.length = Some(len);
+    }
+
+    /// Attach an address contribution (also used for `<Address>` elements).
+    pub fn attach_selected_address(&mut self, address: u64, len_override: Option<u32>) {
+        self.terms.push(AddressTerm::Fixed(address));
+        if let Some(len) = len_override {
             self.length = Some(len);
         }
     }
 
-    /// Attach an address to the current pending selector value.
-    pub fn attach_selected_address(&mut self, address: u64, len_override: Option<u32>) {
-        if let Some(value) = self.pending_value.take() {
-            let len = len_override.or(self.pending_len.take());
-            self.entries.push(AddressEntry {
-                value,
-                address,
-                len,
-            });
-        } else {
-            self.fixed_address = Some(address);
-            if let Some(len) = len_override {
-                self.length = Some(len);
-            }
-        }
-    }
-
-    /// Finalize the builder into an [`Addressing`] variant.
+    /// Finalize the builder into an [`Addressing`] value.
+    ///
+    /// Returns an error when the node has no address terms (no register
+    /// backing) or no length (explicit or default).
     pub fn finalize(self, node: &str, default_len: Option<u32>) -> Result<Addressing, XmlError> {
-        if !self.entries.is_empty() {
-            let selector = self.selector.ok_or_else(|| {
-                XmlError::Invalid(format!(
-                    "node {node} provides <Selected> addresses without <pSelected>"
-                ))
-            })?;
-            let mut map = Vec::new();
-            for entry in self.entries {
-                let len = entry.len.or(self.length).or(default_len).ok_or_else(|| {
-                    XmlError::Invalid(format!(
-                        "node {node} is missing <Length> for selector value {}",
-                        entry.value
-                    ))
-                })?;
-                if let Some(existing) = map.iter_mut().find(|(value, _)| *value == entry.value) {
-                    *existing = (entry.value.clone(), (entry.address, len));
-                } else {
-                    map.push((entry.value.clone(), (entry.address, len)));
-                }
-            }
-            if self.p_address_node.is_some() {
-                warn!(
-                    node = %node,
-                    "ignoring <pAddress> in favour of selector table"
-                );
-            }
-            if self.fixed_address.is_some() {
-                warn!(
-                    node = %node,
-                    selector = %selector,
-                    "ignoring fixed <Address> in favour of selector table"
-                );
-            }
-            Ok(Addressing::BySelector { selector, map })
-        } else {
-            let len = self
-                .length
-                .or(default_len)
-                .ok_or_else(|| XmlError::Invalid(format!("node {node} is missing <Length>")))?;
-            if let Some(p_address_node) = self.p_address_node {
-                if self.fixed_address.is_some() {
-                    warn!(
-                        node = %node,
-                        address_node = %p_address_node,
-                        "ignoring fixed <Address> in favour of <pAddress>"
-                    );
-                }
-                Ok(Addressing::Indirect {
-                    p_address_node,
-                    len,
-                })
-            } else {
-                let address = self.fixed_address.ok_or_else(|| {
-                    XmlError::Invalid(format!("node {node} is missing <Address>"))
-                })?;
-                Ok(Addressing::Fixed { address, len })
-            }
+        if self.terms.is_empty() {
+            return Err(XmlError::Invalid(format!(
+                "node {node} is missing <Address>"
+            )));
         }
+        let len = self
+            .length
+            .or(default_len)
+            .ok_or_else(|| XmlError::Invalid(format!("node {node} is missing <Length>")))?;
+        Ok(Addressing {
+            terms: self.terms,
+            len,
+        })
     }
 }
 
@@ -398,9 +308,5 @@ impl BitfieldBuilder {
 
 /// Extract lengths from an addressing variant.
 pub fn addressing_lengths(addressing: &Addressing) -> Vec<u32> {
-    match addressing {
-        Addressing::Fixed { len, .. } => vec![*len],
-        Addressing::Indirect { len, .. } => vec![*len],
-        Addressing::BySelector { map, .. } => map.iter().map(|(_, (_, len))| *len).collect(),
-    }
+    vec![addressing.len]
 }
