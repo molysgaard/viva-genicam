@@ -135,8 +135,8 @@ mod tests {
                 <AccessMode>RW</AccessMode>
                 <Min>0</Min>
                 <Max>15</Max>
-                <Lsb>13</Lsb>
-                <Msb>15</Msb>
+                <Lsb>2</Lsb>
+                <Msb>0</Msb>
                 <Endianness>BigEndian</Endianness>
             </Integer>
             <Boolean Name="PackedFlag">
@@ -245,6 +245,25 @@ mod tests {
         </RegisterDescription>
     "#;
 
+    const STRUCTREG_FIXTURE: &str = r#"
+        <RegisterDescription SchemaMajorVersion="1" SchemaMinorVersion="0" SchemaSubMinorVersion="0">
+            <StructReg Comment="Control">
+                <Address>0x2000</Address>
+                <Length>4</Length>
+                <AccessMode>RW</AccessMode>
+                <Endianess>BigEndian</Endianess>
+                <StructEntry Name="ModeBit">
+                    <Bit>0</Bit>
+                </StructEntry>
+            </StructReg>
+            <Enumeration Name="Mode">
+                <EnumEntry Name="Off" Value="0" />
+                <EnumEntry Name="On" Value="1" />
+                <pValue>ModeBit</pValue>
+            </Enumeration>
+        </RegisterDescription>
+    "#;
+
     #[derive(Default)]
     struct MockIo {
         regs: RefCell<HashMap<u64, Vec<u8>>>,
@@ -313,6 +332,12 @@ mod tests {
 
     fn build_converter_nodemap() -> NodeMap {
         let model = viva_genapi_xml::parse(CONVERTER_FIXTURE).expect("parse converter fixture");
+        NodeMap::from(model)
+    }
+
+    fn build_structreg_nodemap() -> NodeMap {
+        let model =
+            viva_genapi_xml::parse(STRUCTREG_FIXTURE).expect("parse structreg fixture");
         NodeMap::from(model)
     }
 
@@ -813,6 +838,58 @@ mod tests {
         assert_eq!(
             io.read(0x1008, 4).expect("read raw gain"),
             i64_to_bytes("GainRaw", 400, 4).unwrap()
+        );
+    }
+
+    #[test]
+    fn structreg_bitfield_read_modify_write() {
+        let mut nodemap = build_structreg_nodemap();
+        // Big-endian 32-bit register; <Bit>0</Bit> is the MSB (bit 31).
+        let io = MockIo::with_registers(&[(0x2000, vec![0x00, 0x00, 0x00, 0x01])]);
+
+        // Read: bit 31 is 0.
+        assert_eq!(
+            nodemap.get_integer("ModeBit", &io).expect("read mode bit"),
+            0
+        );
+
+        // Write 1: read-modify-write must preserve the LSB byte (0x01).
+        nodemap.set_integer("ModeBit", 1, &io).expect("set mode bit");
+        assert_eq!(
+            io.read(0x2000, 4).expect("read register"),
+            vec![0x80, 0x00, 0x00, 0x01]
+        );
+
+        // Read back.
+        assert_eq!(
+            nodemap.get_integer("ModeBit", &io).expect("read mode bit"),
+            1
+        );
+
+        // Clear it again, still preserving the other byte.
+        nodemap.set_integer("ModeBit", 0, &io).expect("clear mode bit");
+        assert_eq!(
+            io.read(0x2000, 4).expect("read register"),
+            vec![0x00, 0x00, 0x00, 0x01]
+        );
+    }
+
+    #[test]
+    fn enum_through_structentry_write() {
+        let mut nodemap = build_structreg_nodemap();
+        let io = MockIo::with_registers(&[(0x2000, vec![0x00, 0x00, 0x00, 0x00])]);
+
+        nodemap.set_enum("Mode", "On", &io).expect("set mode on");
+        assert_eq!(
+            io.read(0x2000, 4).expect("read register"),
+            vec![0x80, 0x00, 0x00, 0x00]
+        );
+        assert_eq!(nodemap.get_enum("Mode", &io).expect("read mode"), "On");
+
+        nodemap.set_enum("Mode", "Off", &io).expect("set mode off");
+        assert_eq!(
+            io.read(0x2000, 4).expect("read register"),
+            vec![0x00, 0x00, 0x00, 0x00]
         );
     }
 
