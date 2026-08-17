@@ -367,7 +367,12 @@ impl ControlChannel for tokio::sync::Mutex<crate::gvcp::GigeDevice> {
 
     async fn write_register(&self, addr: u64, data: &[u8]) -> Result<(), TimeError> {
         let mut guard = self.lock().await;
-        guard.write_mem(addr, data).await.map_err(TimeError::from)
+        if data.len() == 4 {
+            let value = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+            guard.write_register(addr as u32, value).await.map_err(TimeError::from)
+        } else {
+            guard.write_mem(addr, data).await.map_err(TimeError::from)
+        }
     }
 }
 

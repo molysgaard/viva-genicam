@@ -831,9 +831,9 @@ impl GigeDevice {
         port: u16,
     ) -> Result<(), GigeError> {
         info!(%ip, port, "configuring message channel destination");
-        self.write_mem(consts::MESSAGE_DESTINATION_ADDRESS, &ip.octets())
+        self.write_register(consts::MESSAGE_DESTINATION_ADDRESS as u32, u32::from_be_bytes(ip.octets()))
             .await?;
-        self.write_mem(consts::MESSAGE_DESTINATION_PORT, &port.to_be_bytes())
+        self.write_register(consts::MESSAGE_DESTINATION_PORT as u32, port as u32)
             .await?;
         Ok(())
     }
@@ -851,9 +851,9 @@ impl GigeDevice {
     ) -> Result<(), GigeError> {
         info!(channel, %ip, port, "configuring stream destination");
         let addr = Self::stream_reg(channel, consts::STREAM_DESTINATION_ADDRESS);
-        self.write_mem(addr, &ip.octets()).await?;
+        self.write_register(addr as u32, u32::from_be_bytes(ip.octets())).await?;
         let addr = Self::stream_reg(channel, consts::STREAM_DESTINATION_PORT);
-        self.write_mem(addr, &(port as u32).to_be_bytes()).await?;
+        self.write_register(addr as u32, port as u32).await?;
         Ok(())
     }
 
@@ -865,7 +865,7 @@ impl GigeDevice {
     ) -> Result<(), GigeError> {
         info!(channel, packet_size, "configuring stream packet size");
         let addr = Self::stream_reg(channel, consts::STREAM_PACKET_SIZE);
-        self.write_mem(addr, &packet_size.to_be_bytes()).await
+        self.write_register(addr as u32, packet_size).await
     }
 
     /// Configure the packet delay (`GevSCPD`).
@@ -876,7 +876,7 @@ impl GigeDevice {
     ) -> Result<(), GigeError> {
         debug!(channel, packet_delay, "configuring stream packet delay");
         let addr = Self::stream_reg(channel, consts::STREAM_PACKET_DELAY);
-        self.write_mem(addr, &packet_delay.to_be_bytes()).await
+        self.write_register(addr as u32, packet_delay).await
     }
 
     /// Negotiate GVSP parameters with the device given the host interface.
@@ -935,8 +935,7 @@ impl GigeDevice {
         } else {
             value &= !bit;
         }
-        let new_bytes = value.to_be_bytes();
-        self.write_mem(addr, &new_bytes).await?;
+        self.write_register(addr as u32, value).await?;
         debug!(event_id = id, enabled = on, "updated event mask");
         Ok(())
     }
