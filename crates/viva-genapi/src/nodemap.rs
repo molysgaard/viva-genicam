@@ -1330,12 +1330,9 @@ impl NodeMap {
                     let mut stack = HashSet::new();
                     let value = self.resolve_numeric(node, io, &mut stack)?;
                     let addr_i64 = round_to_i64(node, value)?;
-                    if addr_i64 <= 0 {
-                        return Err(GenApiError::BadIndirectAddress {
-                            name: node_name.to_string(),
-                            addr: addr_i64,
-                        });
-                    }
+                    // A `<pAddress>` contribution may legitimately be zero (an
+                    // offset term such as `INDEX * 4` with INDEX = 0). Only
+                    // negative values are invalid (addresses are unsigned).
                     u64::try_from(addr_i64).map_err(|_| GenApiError::BadIndirectAddress {
                         name: node_name.to_string(),
                         addr: addr_i64,

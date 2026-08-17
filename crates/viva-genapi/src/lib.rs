@@ -727,22 +727,23 @@ mod tests {
     }
 
     #[test]
-    fn indirect_bad_address() {
+    fn indirect_zero_address_is_valid() {
         let mut nodemap = build_indirect_nodemap();
-        let io = MockIo::with_registers(&[(0x2000, vec![0, 0, 0, 0])]);
+        let io = MockIo::with_registers(&[
+            (0x2000, vec![0, 0, 0, 0]),
+            (0x0000, i64_to_bytes("Gain", 42, 4).unwrap()),
+        ]);
 
         nodemap
             .set_integer("RegAddr", 0, &io)
             .expect("write zero address");
-        let err = nodemap.get_integer("Gain", &io).unwrap_err();
-        match err {
-            GenApiError::BadIndirectAddress { name, addr } => {
-                assert_eq!(name, "Gain");
-                assert_eq!(addr, 0);
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
-        assert_eq!(io.read_count(0x2000), 0);
+        // A zero address contribution is legitimate (e.g. an offset term);
+        // only negative addresses are rejected.
+        let value = nodemap
+            .get_integer("Gain", &io)
+            .expect("read gain at address 0");
+        assert_eq!(value, 42);
+        assert_eq!(io.read_count(0x0000), 1);
     }
 
     #[test]
