@@ -2,7 +2,7 @@
 //!
 //! Supports the GenICam SwissKnife expression language including:
 //! - Arithmetic: `+ - * / %` and `**` for power
-//! - Comparison: `< <= > >= == !=`
+//! - Comparison: `< <= > >= = <>`
 //! - Logical: `&& || !`
 //! - Bitwise: `& | ^ ~ << >>`
 //! - Ternary: `condition ? then : else`
@@ -526,22 +526,13 @@ impl<'a> Lexer<'a> {
                 }
             },
             b'=' => {
-                // GenICam uses a single '=' for equality; also accept '=='.
-                if self.peek_next() == Some(b'=') {
-                    self.advance_by(2);
-                } else {
-                    self.advance_by(1);
-                }
+                // GenICam uses a single '=' for equality.
+                self.advance_by(1);
                 Ok(Token::EqEq)
             }
             b'!' => {
-                if self.peek_next() == Some(b'=') {
-                    self.advance_by(2);
-                    Ok(Token::Ne)
-                } else {
-                    self.advance_by(1);
-                    Ok(Token::Bang)
-                }
+                self.advance_by(1);
+                Ok(Token::Bang)
             }
             b'&' => {
                 if self.peek_next() == Some(b'&') {
@@ -691,7 +682,7 @@ impl<'a> Lexer<'a> {
 // 4. Bitwise OR: |
 // 5. Bitwise XOR: ^
 // 6. Bitwise AND: &
-// 7. Equality: == !=
+// 7. Equality: = <>
 // 8. Comparison: < <= > >=
 // 9. Shift: << >>
 // 10. Additive: + -
@@ -1043,9 +1034,16 @@ mod tests {
         assert_eq!(eval_expr("5 > 10", &[]), 0.0);
         assert_eq!(eval_expr("5 <= 5", &[]), 1.0);
         assert_eq!(eval_expr("5 >= 6", &[]), 0.0);
-        assert_eq!(eval_expr("5 == 5", &[]), 1.0);
-        assert_eq!(eval_expr("5 != 5", &[]), 0.0);
+        assert_eq!(eval_expr("5 = 5", &[]), 1.0);
+        assert_eq!(eval_expr("5 <> 5", &[]), 0.0);
         assert_eq!(eval_expr("A < B", &[("A", 3.0), ("B", 5.0)]), 1.0);
+    }
+
+    #[test]
+    fn rejects_c_style_equality_operators() {
+        // GenICam uses '=' and '<>'; '==' and '!=' must not parse.
+        assert!(parse_expression("5 == 5").is_err());
+        assert!(parse_expression("5 != 5").is_err());
     }
 
     #[test]
