@@ -1181,8 +1181,8 @@ mod tests {
                     <AccessMode>RW</AccessMode>
                     <Min>0</Min>
                     <Max>65535</Max>
-                    <Lsb>8</Lsb>
-                    <Msb>15</Msb>
+                    <Lsb>15</Lsb>
+                    <Msb>8</Msb>
                     <Endianness>BigEndian</Endianness>
                 </Integer>
             </RegisterDescription>
@@ -1196,7 +1196,8 @@ mod tests {
                 let field = bitfield.as_ref().expect("bitfield present");
                 assert_eq!(field.byte_order, ByteOrder::Big);
                 assert_eq!(field.bit_length, 8);
-                assert_eq!(field.bit_offset, 16);
+                // big-endian <Msb>8</Msb> = MSB-side position 8
+                assert_eq!(field.bit_offset, 8);
             }
             other => panic!("unexpected node: {other:?}"),
         }
@@ -1343,6 +1344,105 @@ mod tests {
                 assert_eq!(name, "PixelFormat");
                 assert_eq!(meta.visibility, Visibility::Beginner);
                 assert_eq!(meta.tooltip.as_deref(), Some("Pixel format selector"));
+            }
+            other => panic!("unexpected node: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_struct_reg_with_indirect_addressing() {
+        const XML: &str = r#"
+            <RegisterDescription SchemaMajorVersion="1" SchemaMinorVersion="0" SchemaSubMinorVersion="0">
+                <StructReg Comment="Inquiry">
+                    <pAddress>Base</pAddress>
+                    <Length>4</Length>
+                    <AccessMode>RO</AccessMode>
+                    <Endianess>BigEndian</Endianess>
+                    <StructEntry Name="InqBit0">
+                        <Bit>0</Bit>
+                    </StructEntry>
+                    <StructEntry Name="InqBit31">
+                        <Bit>31</Bit>
+                    </StructEntry>
+                </StructReg>
+            </RegisterDescription>
+        "#;
+
+        let model = parse(XML).expect("parse struct reg");
+        assert_eq!(model.nodes.len(), 2);
+
+        // Bit 0 (big-endian numbering) = MSB = bitops position 0.
+        match &model.nodes[0] {
+            NodeDecl::Integer {
+                name,
+                addressing,
+                bitfield,
+                min,
+                max,
+                ..
+            } => {
+                assert_eq!(name, "InqBit0");
+                assert!(
+                    matches!(
+                        addressing,
+                        Some(Addressing { terms, len }) if *len == 4 && terms == &[AddressTerm::PAddress("Base".to_string())]
+                    )
+                );
+                let bf = bitfield.expect("bitfield");
+                assert_eq!(bf.bit_offset, 0);
+                assert_eq!(bf.bit_length, 1);
+                assert_eq!(bf.byte_order, ByteOrder::Big);
+                assert_eq!(*min, 0);
+                assert_eq!(*max, 1);
+            }
+            other => panic!("unexpected node: {other:?}"),
+        }
+
+        // Bit 31 (big-endian numbering) = LSB = bitops position 31.
+        match &model.nodes[1] {
+            NodeDecl::Integer { name, bitfield, .. } => {
+                assert_eq!(name, "InqBit31");
+                let bf = bitfield.expect("bitfield");
+                assert_eq!(bf.bit_offset, 31);
+                assert_eq!(bf.bit_length, 1);
+            }
+            other => panic!("unexpected node: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_struct_entry_signed_range() {
+        const XML: &str = r#"
+            <RegisterDescription SchemaMajorVersion="1" SchemaMinorVersion="0" SchemaSubMinorVersion="0">
+                <StructReg Comment="Value">
+                    <Address>0x1000</Address>
+                    <Length>4</Length>
+                    <Endianess>BigEndian</Endianess>
+                    <StructEntry Name="SignedField">
+                        <LSB>15</LSB>
+                        <MSB>0</MSB>
+                        <Sign>Signed</Sign>
+                    </StructEntry>
+                </StructReg>
+            </RegisterDescription>
+        "#;
+
+        let model = parse(XML).expect("parse struct reg signed");
+        match &model.nodes[0] {
+            NodeDecl::Integer {
+                name,
+                bitfield,
+                min,
+                max,
+                ..
+            } => {
+                assert_eq!(name, "SignedField");
+                let bf = bitfield.expect("bitfield");
+                assert_eq!(bf.bit_length, 16);
+                // big-endian <LSB>15</LSB><MSB>0</MSB> -> MSB-side position 0
+                assert_eq!(bf.bit_offset, 0);
+                assert_eq!(*min, -32768);
+                assert_eq!(*max, 32767);
             }
             other => panic!("unexpected node: {other:?}"),
         }

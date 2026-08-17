@@ -287,9 +287,15 @@ impl BitfieldBuilder {
             )));
         }
 
-        let offset = match byte_order {
-            ByteOrder::Little => offset_lsb,
-            ByteOrder::Big => total_bits - bit_length - offset_lsb,
+        let offset = match (source, byte_order) {
+            // <Mask> is an integer bitmask: its trailing zeros already index
+            // the LSB in the assembled register value regardless of byte
+            // order. The bitops layer indexes big-endian fields from the MSB,
+            // so only the mask needs conversion there. <Lsb>/<Msb> and <Bit>
+            // values are already in the native numbering (LSB-based for
+            // little-endian, MSB-based for big-endian).
+            (BitfieldSource::Mask, ByteOrder::Big) => total_bits - bit_length - offset_lsb,
+            _ => offset_lsb,
         };
 
         Ok(Some(BitField {
