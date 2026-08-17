@@ -85,6 +85,7 @@ pub mod stream;
 pub mod time;
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -712,15 +713,44 @@ pub struct ChunkConfig {
 /// `current_thread` runtime will still panic.
 pub struct GigeRegisterIo {
     handle: tokio::runtime::Handle,
-    device: Mutex<GigeDevice>,
+    device: Arc<Mutex<GigeDevice>>,
+    heartbeat_stop: Arc<AtomicBool>,
 }
 
 impl GigeRegisterIo {
     /// Create a new adapter using the provided runtime handle and device.
     pub fn new(handle: tokio::runtime::Handle, device: GigeDevice) -> Self {
+        let device = Arc::new(Mutex::new(device));
+        let heartbeat_stop = Arc::new(AtomicBool::new(false));
+
+        // GigE Vision CCP heartbeat: re-assert control access every second so
+        // the camera does not release control (default heartbeat timeout is
+        // ~3 s) and stop the acquisition/stream.
+        {
+            let device = Arc::clone(&device);
+            let handle = handle.clone();
+            let stop = Arc::clone(&heartbeat_stop);
+            std::thread::Builder::new()
+                .name("gige-ccp-heartbeat".into())
+                .spawn(move || {
+                    const CCP_REGISTER: u32 = 0x0A00;
+                    const CCP_CONTROL_EXCLUSIVE: u32 = 0x06;
+                    while !stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(1000));
+                        if let Ok(mut guard) = device.lock() {
+                            let _ = handle.block_on(
+                                guard.write_register(CCP_REGISTER, CCP_CONTROL_EXCLUSIVE),
+                            );
+                        }
+                    }
+                })
+                .expect("spawn gige ccp heartbeat thread");
+        }
+
         Self {
             handle,
-            device: Mutex::new(device),
+            device,
+            heartbeat_stop,
         }
     }
 
@@ -738,6 +768,12 @@ impl GigeRegisterIo {
         self.device
             .lock()
             .map_err(|_| GenApiError::Io("gige device mutex poisoned".into()))
+    }
+}
+
+impl Drop for GigeRegisterIo {
+    fn drop(&mut self) {
+        self.heartbeat_stop.store(true, Ordering::Relaxed);
     }
 }
 
