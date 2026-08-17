@@ -15,7 +15,7 @@ use crate::util::{
     attribute_value, attribute_value_required, parse_f64, parse_i64, parse_scale, parse_u64,
     read_text_start, skip_element,
 };
-use crate::{AccessMode, ByteOrder, FloatEncoding, NodeDecl, PredicateRefs, XmlError};
+use crate::{AccessMode, ByteOrder, Cachable, FloatEncoding, NodeDecl, PredicateRefs, XmlError};
 
 /// Parse an `<Integer>` element into a [`NodeDecl::Integer`].
 pub fn parse_integer(
@@ -37,6 +37,7 @@ pub fn parse_integer(
     let mut min = None;
     let mut max = None;
     let mut sign = false;
+    let mut cachable = Cachable::default();
     let mut inc = None;
     let mut unit = None;
     let mut pvalue = None;
@@ -142,6 +143,10 @@ pub fn parse_integer(
                 b"Sign" => {
                     let text = read_text_start(reader, e)?;
                     sign = parse_sign(&text)?;
+                }
+                b"Cachable" => {
+                    let text = read_text_start(reader, e)?;
+                    cachable = Cachable::parse(&text)?;
                 }
                 b"Inc" => {
                     let text = read_text_start(reader, e)?;
@@ -315,6 +320,7 @@ pub fn parse_integer(
         p_max,
         p_min,
         value: static_value,
+        cachable,
         predicates,
     })
 }
@@ -347,6 +353,7 @@ pub fn parse_float(
     let mut min = None;
     let mut max = None;
     let mut unit = None;
+    let mut cachable = Cachable::default();
     let mut scale_num: Option<i64> = None;
     let mut scale_den: Option<i64> = None;
     let mut offset = None;
@@ -390,6 +397,10 @@ pub fn parse_float(
                     if !trimmed.is_empty() {
                         unit = Some(trimmed.to_string());
                     }
+                }
+                b"Cachable" => {
+                    let text = read_text_start(reader, e)?;
+                    cachable = Cachable::parse(&text)?;
                 }
                 b"Scale" => {
                     let text = read_text_start(reader, e)?;
@@ -489,6 +500,7 @@ pub fn parse_float(
         pvalue,
         encoding,
         byte_order,
+        cachable,
         predicates,
     })
 }

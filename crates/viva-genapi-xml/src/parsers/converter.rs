@@ -7,8 +7,8 @@ use super::{NodeMetaBuilder, TAG_P_VALUE, handle_predicate_start};
 use crate::builders::AddressingBuilder;
 use crate::util::{attribute_value, attribute_value_required, read_text_start, skip_element};
 use crate::{
-    AccessMode, ConverterDecl, IntConverterDecl, NodeDecl, PredicateRefs, SkOutput, StringDecl,
-    XmlError,
+    AccessMode, Cachable, ConverterDecl, IntConverterDecl, NodeDecl, PredicateRefs, SkOutput,
+    StringDecl, XmlError,
 };
 
 /// Parse a `<Converter>` element into a [`NodeDecl::Converter`].
@@ -285,6 +285,7 @@ pub fn parse_string(
     let name = attribute_value_required(&start, b"Name")?;
     let mut addressing = AddressingBuilder::new(&name);
     let mut access = AccessMode::RO;
+    let mut cachable = Cachable::default();
     let mut predicates = PredicateRefs::default();
     let node_name = start.name().as_ref().to_vec();
     let mut buf = Vec::new();
@@ -316,6 +317,10 @@ pub fn parse_string(
                 b"AccessMode" => {
                     let text = read_text_start(reader, e)?;
                     access = AccessMode::parse(&text)?;
+                }
+                b"Cachable" => {
+                    let text = read_text_start(reader, e)?;
+                    cachable = Cachable::parse(&text)?;
                 }
                 _ => {
                     if handle_predicate_start(reader, e, &mut predicates)? {
@@ -354,6 +359,7 @@ pub fn parse_string(
         meta: meta_builder.build(),
         addressing,
         access,
+        cachable,
         predicates,
     }))
 }

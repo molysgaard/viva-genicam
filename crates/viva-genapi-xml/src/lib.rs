@@ -212,6 +212,29 @@ impl AccessMode {
     }
 }
 
+/// Cache policy for a register-backed node (`<Cachable>` element).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Cachable {
+    /// Cache reads and writes (GenICam default `WriteThrough`).
+    #[default]
+    WriteThrough,
+    /// Cache reads; re-read the device after a write (`WriteAround`).
+    WriteAround,
+    /// Never cache; always read from the device (`NoCache`).
+    NoCache,
+}
+
+impl Cachable {
+    pub(crate) fn parse(value: &str) -> Result<Self, XmlError> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "writethrough" | "writetrough" => Ok(Cachable::WriteThrough),
+            "writearound" => Ok(Cachable::WriteAround),
+            "nocache" => Ok(Cachable::NoCache),
+            other => Err(XmlError::Invalid(format!("unknown cachable value: {other}"))),
+        }
+    }
+}
+
 /// Register addressing metadata for a node.
 ///
 /// Per GenApi §2.8.3 the effective address is the **sum** of all declared
@@ -416,6 +439,9 @@ pub struct StringDecl {
     pub addressing: Addressing,
     /// Access privileges.
     pub access: AccessMode,
+    /// Cache policy (`<Cachable>`), defaulting to `WriteThrough`.
+    #[serde(default)]
+    pub cachable: Cachable,
     /// Predicate refs gating implementation / availability / lock state.
     #[serde(default, skip_serializing_if = "PredicateRefs::is_empty")]
     pub predicates: PredicateRefs,
@@ -458,6 +484,9 @@ pub enum NodeDecl {
         p_min: Option<String>,
         /// Static value (for constant integer nodes with `<Value>`).
         value: Option<i64>,
+        /// Cache policy (`<Cachable>`), defaulting to `WriteThrough`.
+        #[serde(default)]
+        cachable: Cachable,
         /// Predicate refs gating implementation / availability / lock state.
         #[serde(default, skip_serializing_if = "PredicateRefs::is_empty")]
         predicates: PredicateRefs,
@@ -490,6 +519,9 @@ pub enum NodeDecl {
         /// (the GenICam default).
         #[serde(default = "default_big_endian")]
         byte_order: ByteOrder,
+        /// Cache policy (`<Cachable>`), defaulting to `WriteThrough`.
+        #[serde(default)]
+        cachable: Cachable,
         /// Predicate refs gating implementation / availability / lock state.
         #[serde(default, skip_serializing_if = "PredicateRefs::is_empty")]
         predicates: PredicateRefs,
@@ -528,6 +560,9 @@ pub enum NodeDecl {
         on_value: Option<i64>,
         /// Off value for pValue-backed booleans.
         off_value: Option<i64>,
+        /// Cache policy (`<Cachable>`), defaulting to `WriteThrough`.
+        #[serde(default)]
+        cachable: Cachable,
         /// Predicate refs gating implementation / availability / lock state.
         #[serde(default, skip_serializing_if = "PredicateRefs::is_empty")]
         predicates: PredicateRefs,

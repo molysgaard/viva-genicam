@@ -15,7 +15,8 @@ use crate::util::{
     attribute_value, attribute_value_required, parse_i64, parse_u64, read_text_start, skip_element,
 };
 use crate::{
-    AccessMode, BitField, ByteOrder, EnumEntryDecl, EnumValueSrc, NodeDecl, PredicateRefs, XmlError,
+    AccessMode, BitField, ByteOrder, Cachable, EnumEntryDecl, EnumValueSrc, NodeDecl, PredicateRefs,
+    XmlError,
 };
 
 /// Parse an `<Enumeration>` element into a [`NodeDecl::Enum`].
@@ -156,6 +157,7 @@ pub fn parse_boolean(
     let mut pvalue = None;
     let mut on_value = None;
     let mut off_value = None;
+    let mut cachable = Cachable::default();
     let mut predicates = PredicateRefs::default();
     let mut selector_state = SelectorState::default();
     let node_name = start.name().as_ref().to_vec();
@@ -218,6 +220,10 @@ pub fn parse_boolean(
                 b"AccessMode" => {
                     let text = read_text_start(reader, e)?;
                     access = AccessMode::parse(&text)?;
+                }
+                b"Cachable" => {
+                    let text = read_text_start(reader, e)?;
+                    cachable = Cachable::parse(&text)?;
                 }
                 TAG_LSB => {
                     let text = read_text_start(reader, e)?;
@@ -376,6 +382,7 @@ pub fn parse_boolean(
         pvalue,
         on_value,
         off_value,
+        cachable,
         predicates,
     })
 }

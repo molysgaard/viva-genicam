@@ -11,7 +11,7 @@ use quick_xml::events::{BytesStart, Event};
 use super::{bitfield_bounds, handle_addressing_empty, handle_addressing_start, parse_sign};
 use crate::builders::{AddressingBuilder, BitfieldBuilder};
 use crate::util::{attribute_value_required, parse_u64, read_text_start, skip_element};
-use crate::{AccessMode, ByteOrder, NodeDecl, NodeMeta, PredicateRefs, XmlError};
+use crate::{AccessMode, ByteOrder, Cachable, NodeDecl, NodeMeta, PredicateRefs, XmlError};
 
 /// Parse a `<StructReg>` element, producing one `NodeDecl::Integer` per `<StructEntry>`.
 pub fn parse_struct_reg(
@@ -105,6 +105,7 @@ pub fn parse_struct_reg(
                 p_max: None,
                 p_min: None,
                 value: None,
+                cachable: Cachable::default(),
                 predicates: PredicateRefs::default(),
             })
         })
