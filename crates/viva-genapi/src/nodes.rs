@@ -3,7 +3,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use viva_genapi_xml::{AccessMode, Addressing, BitField, ByteOrder, EnumEntryDecl, FloatEncoding};
+use viva_genapi_xml::{
+    AccessMode, Addressing, BitField, ByteOrder, Cachable, EnumEntryDecl, FloatEncoding,
+};
 pub use viva_genapi_xml::{NodeMeta, PredicateRefs, Representation, SkOutput, Visibility};
 
 use crate::swissknife::AstNode;
@@ -206,6 +208,8 @@ pub struct IntegerNode {
     pub p_min: Option<String>,
     /// Static value for constant nodes.
     pub value: Option<i64>,
+    /// Cache policy (`<Cachable>`).
+    pub cachable: Cachable,
     /// Predicate refs gating implementation / availability / lock state.
     pub predicates: PredicateRefs,
     pub(crate) cache: RefCell<Option<i64>>,
@@ -236,6 +240,8 @@ pub struct FloatNode {
     pub encoding: FloatEncoding,
     /// Byte order of the register payload.
     pub byte_order: ByteOrder,
+    /// Cache policy (`<Cachable>`).
+    pub cachable: Cachable,
     /// Predicate refs gating implementation / availability / lock state.
     pub predicates: PredicateRefs,
     pub(crate) cache: RefCell<Option<f64>>,
@@ -296,6 +302,8 @@ pub struct BooleanNode {
     pub on_value: Option<i64>,
     /// Off value for pValue-backed booleans.
     pub off_value: Option<i64>,
+    /// Cache policy (`<Cachable>`).
+    pub cachable: Cachable,
     /// Predicate refs gating implementation / availability / lock state.
     pub predicates: PredicateRefs,
     pub(crate) cache: RefCell<Option<bool>>,
@@ -419,6 +427,8 @@ pub struct StringNode {
     pub addressing: Addressing,
     /// Declared access rights.
     pub access: AccessMode,
+    /// Cache policy (`<Cachable>`).
+    pub cachable: Cachable,
     /// Predicate refs gating implementation / availability / lock state.
     pub predicates: PredicateRefs,
     /// Cached string value alongside the generation it was computed in.

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, hash_map::Entry as HashMapEntry};
 
 use tracing::{debug, trace, warn};
 use viva_genapi_xml::{
-    AccessMode, AddressTerm, Addressing, EnumEntryDecl, EnumValueSrc, FloatEncoding,
+    AccessMode, AddressTerm, Addressing, Cachable, EnumEntryDecl, EnumValueSrc, FloatEncoding,
     IntSwissKnifeTerm, NodeDecl, PredicateRefs, Visibility, XmlModel,
 };
 
@@ -164,6 +164,7 @@ impl NodeMap {
                     p_max,
                     p_min,
                     value,
+                    cachable,
                     predicates,
                 } => {
                     if let Some(ref addr) = addressing {
@@ -202,6 +203,7 @@ impl NodeMap {
                         p_max,
                         p_min,
                         value,
+                        cachable,
                         predicates,
                         cache: std::cell::RefCell::new(None),
                         raw_cache: std::cell::RefCell::new(None),
@@ -223,6 +225,7 @@ impl NodeMap {
                     pvalue,
                     encoding,
                     byte_order,
+                    cachable,
                     predicates,
                 } => {
                     if let Some(ref addr) = addressing {
@@ -253,6 +256,7 @@ impl NodeMap {
                         pvalue,
                         encoding,
                         byte_order,
+                        cachable,
                         predicates,
                         cache: std::cell::RefCell::new(None),
                     };
@@ -327,6 +331,7 @@ impl NodeMap {
                     pvalue,
                     on_value,
                     off_value,
+                    cachable,
                     predicates,
                 } => {
                     if let Some(ref addr) = addressing {
@@ -354,6 +359,7 @@ impl NodeMap {
                         pvalue,
                         on_value,
                         off_value,
+                        cachable,
                         predicates,
                         cache: std::cell::RefCell::new(None),
                         raw_cache: std::cell::RefCell::new(None),
@@ -544,6 +550,7 @@ impl NodeMap {
                         meta: decl.meta,
                         addressing: decl.addressing,
                         access: decl.access,
+                        cachable: decl.cachable,
                         predicates: decl.predicates,
                         cache: std::cell::RefCell::new(None),
                     };
@@ -599,7 +606,9 @@ impl NodeMap {
             .as_ref()
             .ok_or_else(|| GenApiError::NodeNotFound(format!("{name}: no addressing or pValue")))?;
         let (address, len) = self.resolve_address(name, addressing, io)?;
-        if let Some(value) = *node.cache.borrow() {
+        if node.cachable != Cachable::NoCache
+            && let Some(value) = *node.cache.borrow()
+        {
             return Ok(value);
         }
         let raw = io.read(address, len as usize).map_err(|err| match err {
@@ -613,8 +622,10 @@ impl NodeMap {
             bytes_to_i64(name, &raw)?
         };
         debug!(node = %name, raw = value, "read integer feature");
-        node.cache.replace(Some(value));
-        node.raw_cache.replace(Some(raw));
+        if node.cachable != Cachable::NoCache {
+            node.cache.replace(Some(value));
+            node.raw_cache.replace(Some(raw));
+        }
         Ok(value)
     }
 
@@ -630,6 +641,7 @@ impl NodeMap {
         }
         let node = self.get_integer_node(name)?;
         ensure_writable(&node.access, name)?;
+        self.ensure_not_locked(name, io)?;
         self.ensure_selectors(name, &node.selected_if, io)?;
         if let Some(ref pv) = node.pvalue {
             let pv = pv.clone();
@@ -708,7 +720,9 @@ impl NodeMap {
             .as_ref()
             .ok_or_else(|| GenApiError::NodeNotFound(format!("{name}: no addressing or pValue")))?;
         let (address, len) = self.resolve_address(name, addressing, io)?;
-        if let Some(value) = *node.cache.borrow() {
+        if node.cachable != Cachable::NoCache
+            && let Some(value) = *node.cache.borrow()
+        {
             return Ok(value);
         }
         let raw = io.read(address, len as usize).map_err(|err| match err {
@@ -728,7 +742,9 @@ impl NodeMap {
                 v
             }
         };
-        node.cache.replace(Some(value));
+        if node.cachable != Cachable::NoCache {
+            node.cache.replace(Some(value));
+        }
         Ok(value)
     }
 
@@ -744,6 +760,7 @@ impl NodeMap {
         }
         let node = self.get_float_node(name)?;
         ensure_writable(&node.access, name)?;
+        self.ensure_not_locked(name, io)?;
         self.ensure_selectors(name, &node.selected_if, io)?;
         if let Some(ref pv) = node.pvalue {
             let pv = pv.clone();
@@ -787,12 +804,17 @@ impl NodeMap {
         // When pValue is set, read the integer from the delegate node.
         if let Some(ref pv) = node.pvalue {
             let pv = pv.clone();
-            if let Some(value) = node.value_cache.borrow().clone() {
+            let nocache = self.is_nocache(name);
+            if !nocache
+                && let Some(value) = node.value_cache.borrow().clone()
+            {
                 return Ok(value);
             }
             let raw_value = self.get_integer(&pv, io)?;
             let entry = self.lookup_enum_entry(node, raw_value, io)?;
-            node.value_cache.replace(Some(entry.clone()));
+            if !nocache {
+                node.value_cache.replace(Some(entry.clone()));
+            }
             return Ok(entry);
         }
         let addressing = node
@@ -823,6 +845,7 @@ impl NodeMap {
     ) -> Result<(), GenApiError> {
         let node = self.get_enum_node(name)?;
         ensure_writable(&node.access, name)?;
+        self.ensure_not_locked(name, io)?;
         self.ensure_selectors(name, &node.selected_if, io)?;
         if let Some(ref pv) = node.pvalue {
             let pv = pv.clone();
@@ -1034,6 +1057,69 @@ impl NodeMap {
         Ok(value != 0.0)
     }
 
+    /// Reject writes to nodes whose `pIsLocked` predicate currently evaluates
+    /// truthy. A locked node is effectively read-only (GenICam `pIsLocked`
+    /// downgrades `RW` to `RO`), so a write attempt must fail rather than
+    /// silently succeed in our cache while the device rejects the write.
+    fn ensure_not_locked(&self, name: &str, io: &dyn RegisterIo) -> Result<(), GenApiError> {
+        let prefs = self.predicate_refs(name)?;
+        if let Some(provider) = &prefs.p_is_locked
+            && self.eval_predicate_ref(name, provider, io)?
+        {
+            return Err(GenApiError::Access(format!("node '{name}' is locked")));
+        }
+        Ok(())
+    }
+
+    /// Return `true` if `name` (following `pValue` chains) resolves to a
+    /// register with `Cachable::NoCache`.
+    fn is_nocache(&self, name: &str) -> bool {
+        let mut current = name.to_string();
+        let mut visited = HashSet::new();
+        loop {
+            if !visited.insert(current.clone()) {
+                return false;
+            }
+            match self.nodes.get(&current) {
+                Some(Node::Integer(n)) => {
+                    if n.cachable == Cachable::NoCache {
+                        return true;
+                    }
+                    match &n.pvalue {
+                        Some(pv) => current = pv.clone(),
+                        None => return false,
+                    }
+                }
+                Some(Node::Float(n)) => {
+                    if n.cachable == Cachable::NoCache {
+                        return true;
+                    }
+                    match &n.pvalue {
+                        Some(pv) => current = pv.clone(),
+                        None => return false,
+                    }
+                }
+                Some(Node::Boolean(n)) => {
+                    if n.cachable == Cachable::NoCache {
+                        return true;
+                    }
+                    match &n.pvalue {
+                        Some(pv) => current = pv.clone(),
+                        None => return false,
+                    }
+                }
+                Some(Node::String(n)) => return n.cachable == Cachable::NoCache,
+                Some(Node::Enum(n)) => match &n.pvalue {
+                    Some(pv) => current = pv.clone(),
+                    None => return false,
+                },
+                Some(Node::Converter(n)) => current = n.p_value.clone(),
+                Some(Node::IntConverter(n)) => current = n.p_value.clone(),
+                _ => return false,
+            }
+        }
+    }
+
     /// Non-erroring cousin of [`NodeMap::ensure_selectors`] — returns `Ok(false)`
     /// when a selector gating rule rejects the current state, rather than
     /// converting that into a [`GenApiError::Unavailable`].
@@ -1083,7 +1169,9 @@ impl NodeMap {
             .bitfield
             .ok_or_else(|| GenApiError::Parse(format!("{name}: boolean without bitfield")))?;
         let (address, len) = self.resolve_address(name, addressing, io)?;
-        if let Some(value) = *node.cache.borrow() {
+        if node.cachable != Cachable::NoCache
+            && let Some(value) = *node.cache.borrow()
+        {
             return Ok(value);
         }
         let raw = io.read(address, len as usize).map_err(|err| match err {
@@ -1093,8 +1181,10 @@ impl NodeMap {
         let raw_value = extract(&raw, bitfield).map_err(|err| map_bitops_error(name, err))?;
         let value = raw_value != 0;
         debug!(node = %name, raw = raw_value, value, "read boolean feature");
-        node.cache.replace(Some(value));
-        node.raw_cache.replace(Some(raw));
+        if node.cachable != Cachable::NoCache {
+            node.cache.replace(Some(value));
+            node.raw_cache.replace(Some(raw));
+        }
         Ok(value)
     }
 
@@ -1107,6 +1197,7 @@ impl NodeMap {
     ) -> Result<(), GenApiError> {
         let node = self.get_bool_node(name)?;
         ensure_writable(&node.access, name)?;
+        self.ensure_not_locked(name, io)?;
         self.ensure_selectors(name, &node.selected_if, io)?;
         if let Some(ref pv) = node.pvalue {
             let pv = pv.clone();
@@ -1139,6 +1230,7 @@ impl NodeMap {
 
     /// Execute a command feature by writing a value to the command register.
     pub fn exec_command(&mut self, name: &str, io: &dyn RegisterIo) -> Result<(), GenApiError> {
+        self.ensure_not_locked(name, io)?;
         let node = self.get_command_node(name)?;
         // Determine the value to write and the target.
         let cmd_value = node.command_value.unwrap_or(1);
@@ -1665,7 +1757,8 @@ impl NodeMap {
     pub fn get_string(&self, name: &str, io: &dyn RegisterIo) -> Result<String, GenApiError> {
         let node = self.get_string_node(name)?;
         ensure_readable(&node.access, name)?;
-        if let Some((ref value, generation)) = *node.cache.borrow()
+        if node.cachable != Cachable::NoCache
+            && let Some((ref value, generation)) = *node.cache.borrow()
             && generation == self.generation.get()
         {
             return Ok(value.clone());
@@ -1675,8 +1768,10 @@ impl NodeMap {
         // Convert bytes to string, stopping at first null byte
         let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
         let value = String::from_utf8_lossy(&raw[..end]).to_string();
-        node.cache
-            .replace(Some((value.clone(), self.generation.get())));
+        if node.cachable != Cachable::NoCache {
+            node.cache
+                .replace(Some((value.clone(), self.generation.get())));
+        }
         debug!(node = %name, value = %value, "get_string");
         Ok(value)
     }
@@ -1690,6 +1785,7 @@ impl NodeMap {
     ) -> Result<(), GenApiError> {
         let node = self.get_string_node(name)?;
         ensure_writable(&node.access, name)?;
+        self.ensure_not_locked(name, io)?;
         let (address, len) = self.resolve_address(name, &node.addressing, io)?;
         // Build byte buffer with null termination
         let mut buf = vec![0u8; len as usize];

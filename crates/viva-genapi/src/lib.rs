@@ -1244,4 +1244,84 @@ mod tests {
             "Invisible node must NOT be visible at Guru level"
         );
     }
+
+    #[test]
+    fn set_rejects_locked_node() {
+        const XML: &str = r#"
+            <RegisterDescription SchemaMajorVersion="1" SchemaMinorVersion="0" SchemaSubMinorVersion="0">
+                <Integer Name="Lock">
+                    <Value>1</Value>
+                </Integer>
+                <Integer Name="Gain">
+                    <Address>0x1000</Address>
+                    <Length>4</Length>
+                    <AccessMode>RW</AccessMode>
+                    <pIsLocked>Lock</pIsLocked>
+                </Integer>
+            </RegisterDescription>
+        "#;
+        let mut nodemap = NodeMap::from(viva_genapi_xml::parse(XML).expect("parse locked fixture"));
+        let io = MockIo::with_registers(&[(0x1000, vec![0, 0, 0, 10])]);
+
+        let err = nodemap.set_integer("Gain", 5, &io).unwrap_err();
+        match err {
+            GenApiError::Access(msg) => assert!(msg.contains("locked"), "unexpected msg: {msg}"),
+            other => panic!("expected Access error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn nocache_integer_always_rereads() {
+        const XML: &str = r#"
+            <RegisterDescription SchemaMajorVersion="1" SchemaMinorVersion="0" SchemaSubMinorVersion="0">
+                <Integer Name="Counter">
+                    <Address>0x2000</Address>
+                    <Length>4</Length>
+                    <AccessMode>RO</AccessMode>
+                    <Cachable>NoCache</Cachable>
+                </Integer>
+            </RegisterDescription>
+        "#;
+        let nodemap = NodeMap::from(viva_genapi_xml::parse(XML).expect("parse nocache fixture"));
+        let io = MockIo::with_registers(&[(0x2000, i64_to_bytes("Counter", 1, 4).unwrap())]);
+
+        assert_eq!(nodemap.get_integer("Counter", &io).unwrap(), 1);
+        io.write(0x2000, &i64_to_bytes("Counter", 2, 4).unwrap())
+            .unwrap();
+        assert_eq!(
+            nodemap.get_integer("Counter", &io).unwrap(),
+            2,
+            "NoCache node must re-read the device, not return a cached value"
+        );
+    }
+
+    #[test]
+    fn enum_with_nocache_pvalue_rereads() {
+        const XML: &str = r#"
+            <RegisterDescription SchemaMajorVersion="1" SchemaMinorVersion="0" SchemaSubMinorVersion="0">
+                <Enumeration Name="Status">
+                    <EnumEntry Name="Idle" Value="0" />
+                    <EnumEntry Name="Busy" Value="1" />
+                    <pValue>StatusReg</pValue>
+                </Enumeration>
+                <MaskedIntReg Name="StatusReg">
+                    <Address>0x3000</Address>
+                    <Length>4</Length>
+                    <AccessMode>RO</AccessMode>
+                    <Cachable>NoCache</Cachable>
+                </MaskedIntReg>
+            </RegisterDescription>
+        "#;
+        let nodemap = NodeMap::from(viva_genapi_xml::parse(XML).expect("parse enum nocache fixture"));
+        let io = MockIo::with_registers(&[(0x3000, i64_to_bytes("Status", 0, 4).unwrap())]);
+
+        assert_eq!(nodemap.get_enum("Status", &io).unwrap(), "Idle");
+        io.write(0x3000, &i64_to_bytes("Status", 1, 4).unwrap())
+            .unwrap();
+        assert_eq!(
+            nodemap.get_enum("Status", &io).unwrap(),
+            "Busy",
+            "enum with NoCache pValue must re-read the device"
+        );
+    }
 }
