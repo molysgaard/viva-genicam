@@ -755,7 +755,17 @@ impl RegisterIo for GigeRegisterIo {
 
     fn write(&self, addr: u64, data: &[u8]) -> Result<(), GenApiError> {
         let mut device = self.lock()?;
-        let fut = device.write_mem(addr, data);
+        // GenICam register writes are almost always 4 bytes. Use WRITEREG for
+        // those (some devices do not acknowledge WRITEMEM), falling back to
+        // WRITEMEM for non-4-byte blocks.
+        let fut = async {
+            if data.len() == 4 {
+                let value = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+                device.write_register(addr as u32, value).await
+            } else {
+                device.write_mem(addr, data).await
+            }
+        };
         if tokio::runtime::Handle::try_current().is_ok() {
             tokio::task::block_in_place(|| self.handle.block_on(fut))
         } else {
