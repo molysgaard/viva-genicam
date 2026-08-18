@@ -38,9 +38,9 @@ pub const TAG_TOOLTIP: &[u8] = b"ToolTip";
 /// XML element for the recommended numeric representation.
 pub const TAG_REPRESENTATION: &[u8] = b"Representation";
 /// XML element describing the least significant bit of a bitfield.
-pub const TAG_LSB: &[u8] = b"Lsb";
+pub const TAG_LSB: &[u8] = b"LSB";
 /// XML element describing the most significant bit of a bitfield.
-pub const TAG_MSB: &[u8] = b"Msb";
+pub const TAG_MSB: &[u8] = b"MSB";
 /// XML element describing the starting bit index of a bitfield.
 pub const TAG_BIT: &[u8] = b"Bit";
 /// XML element describing a bitmask for a bitfield.

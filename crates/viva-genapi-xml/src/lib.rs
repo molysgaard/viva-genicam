@@ -1216,8 +1216,8 @@ mod tests {
                     <AccessMode>RW</AccessMode>
                     <Min>0</Min>
                     <Max>65535</Max>
-                    <Lsb>15</Lsb>
-                    <Msb>8</Msb>
+                    <LSB>15</LSB>
+                    <MSB>8</MSB>
                     <Endianness>BigEndian</Endianness>
                 </Integer>
             </RegisterDescription>
