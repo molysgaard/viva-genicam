@@ -135,8 +135,8 @@ mod tests {
                 <AccessMode>RW</AccessMode>
                 <Min>0</Min>
                 <Max>15</Max>
-                <Lsb>2</Lsb>
-                <Msb>0</Msb>
+                <LSB>2</LSB>
+                <MSB>0</MSB>
                 <Endianness>BigEndian</Endianness>
             </Integer>
             <Boolean Name="PackedFlag">
