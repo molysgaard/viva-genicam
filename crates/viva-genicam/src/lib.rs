@@ -432,6 +432,18 @@ impl<T: RegisterIo> Camera<T> {
 
     /// Trigger acquisition start via the SFNC command feature.
     pub fn acquisition_start(&mut self) -> Result<(), GenicamError> {
+        // GigE Vision GenTL semantics: transport-layer parameters must be
+        // locked before AcquisitionStart is accepted — the command node's
+        // `pIsLocked` is typically gated on `TLParamsLocked`. Lock it here
+        // (best-effort) so cameras that gate the command are not rejected.
+        match self
+            .nodemap
+            .set_integer("TLParamsLocked", 1, &self.transport)
+        {
+            Ok(()) => {}
+            Err(GenApiError::NodeNotFound(_)) => {}
+            Err(e) => return Err(e.into()),
+        }
         self.nodemap
             .exec_command("AcquisitionStart", &self.transport)
             .map_err(Into::into)
