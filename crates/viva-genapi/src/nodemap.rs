@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet, hash_map::Entry as HashMapEntry};
 use tracing::{debug, trace, warn};
 use viva_genapi_xml::{
     AccessMode, AddressTerm, Addressing, Cachable, EnumEntryDecl, EnumValueSrc, FloatEncoding,
-    IntSwissKnifeTerm, NodeDecl, PredicateRefs, Visibility, XmlModel,
+    IntSwissKnifeTerm, NodeDecl, NodeMeta, PredicateRefs, Visibility, XmlModel,
 };
 
 use crate::bitops::{extract, insert};
@@ -73,6 +73,21 @@ fn register_predicate_dependencies(
     for provider in predicates.references() {
         dependents
             .entry(provider.to_string())
+            .or_default()
+            .push(node_name.to_string());
+    }
+}
+
+/// Register a `<pInvalidator>` reverse dependency: writing the referenced node
+/// must invalidate this node's cache.
+fn register_invalidator_dependency(
+    dependents: &mut HashMap<String, Vec<String>>,
+    node_name: &str,
+    meta: &NodeMeta,
+) {
+    if let Some(invalidated_by) = &meta.p_invalidator {
+        dependents
+            .entry(invalidated_by.clone())
             .or_default()
             .push(node_name.to_string());
     }
@@ -186,6 +201,7 @@ impl NodeMap {
                             .push(name.clone());
                     }
                     register_predicate_dependencies(&mut dependents, &name, &predicates);
+                    register_invalidator_dependency(&mut dependents, &name, &meta);
                     let node = IntegerNode {
                         name: name.clone(),
                         meta,
@@ -241,6 +257,7 @@ impl NodeMap {
                             .push(name.clone());
                     }
                     register_predicate_dependencies(&mut dependents, &name, &predicates);
+                    register_invalidator_dependency(&mut dependents, &name, &meta);
                     let node = FloatNode {
                         name: name.clone(),
                         meta,
@@ -287,6 +304,7 @@ impl NodeMap {
                             .push(name.clone());
                     }
                     register_predicate_dependencies(&mut dependents, &name, &predicates);
+                    register_invalidator_dependency(&mut dependents, &name, &meta);
                     let mut providers = Vec::new();
                     let mut provider_set = HashSet::new();
                     for entry in &entries {
@@ -347,6 +365,7 @@ impl NodeMap {
                             .push(name.clone());
                     }
                     register_predicate_dependencies(&mut dependents, &name, &predicates);
+                    register_invalidator_dependency(&mut dependents, &name, &meta);
                     let node = BooleanNode {
                         name: name.clone(),
                         meta,
@@ -379,6 +398,7 @@ impl NodeMap {
                         dependents.entry(pv.clone()).or_default().push(name.clone());
                     }
                     register_predicate_dependencies(&mut dependents, &name, &predicates);
+                    register_invalidator_dependency(&mut dependents, &name, &meta);
                     let node = CommandNode {
                         name: name.clone(),
                         meta,
@@ -397,6 +417,7 @@ impl NodeMap {
                     predicates,
                 } => {
                     register_predicate_dependencies(&mut dependents, &name, &predicates);
+                    register_invalidator_dependency(&mut dependents, &name, &meta);
                     let node = CategoryNode {
                         name: name.clone(),
                         meta,
@@ -433,6 +454,7 @@ impl NodeMap {
                             .push(name.clone());
                     }
                     register_predicate_dependencies(&mut dependents, &name, &predicates);
+                    register_invalidator_dependency(&mut dependents, &name, &meta);
                     let node = SkNode {
                         name: name.clone(),
                         meta,
@@ -479,6 +501,7 @@ impl NodeMap {
                         .or_default()
                         .push(name.clone());
                     register_predicate_dependencies(&mut dependents, &name, &decl.predicates);
+                    register_invalidator_dependency(&mut dependents, &name, &decl.meta);
                     let node = ConverterNode {
                         name: name.clone(),
                         meta: decl.meta,
@@ -527,6 +550,7 @@ impl NodeMap {
                         .or_default()
                         .push(name.clone());
                     register_predicate_dependencies(&mut dependents, &name, &decl.predicates);
+                    register_invalidator_dependency(&mut dependents, &name, &decl.meta);
                     let node = IntConverterNode {
                         name: name.clone(),
                         meta: decl.meta,
@@ -545,6 +569,7 @@ impl NodeMap {
                     let name = decl.name;
                     register_addressing_dependency(&mut dependents, &name, &decl.addressing);
                     register_predicate_dependencies(&mut dependents, &name, &decl.predicates);
+                    register_invalidator_dependency(&mut dependents, &name, &decl.meta);
                     let node = StringNode {
                         name: name.clone(),
                         meta: decl.meta,

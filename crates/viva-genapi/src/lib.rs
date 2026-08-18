@@ -1374,4 +1374,42 @@ mod tests {
             "enum with NoCache pValue must re-read the device"
         );
     }
+
+    #[test]
+    fn pinvalidator_invalidates_cache_on_referenced_write() {
+        const XML: &str = r#"
+            <RegisterDescription SchemaMajorVersion="1" SchemaMinorVersion="0" SchemaSubMinorVersion="0">
+                <Integer Name="Latch">
+                    <Address>0x2010</Address>
+                    <Length>4</Length>
+                    <AccessMode>WO</AccessMode>
+                </Integer>
+                <Integer Name="Counter">
+                    <Address>0x2000</Address>
+                    <Length>4</Length>
+                    <AccessMode>RO</AccessMode>
+                    <pInvalidator>Latch</pInvalidator>
+                </Integer>
+            </RegisterDescription>
+        "#;
+        let mut nodemap =
+            NodeMap::from(viva_genapi_xml::parse(XML).expect("parse pinvalidator fixture"));
+        let io = MockIo::with_registers(&[(0x2000, i64_to_bytes("Counter", 1, 4).unwrap())]);
+
+        assert_eq!(nodemap.get_integer("Counter", &io).unwrap(), 1);
+        assert_eq!(io.read_count(0x2000), 1);
+
+        // Change the backing register, then write the node referenced by
+        // <pInvalidator>. The cached Counter value must be discarded.
+        io.write(0x2000, &i64_to_bytes("Counter", 2, 4).unwrap())
+            .unwrap();
+        nodemap.set_integer("Latch", 1, &io).unwrap();
+
+        assert_eq!(
+            nodemap.get_integer("Counter", &io).unwrap(),
+            2,
+            "pInvalidator must invalidate the cached value on referenced write"
+        );
+        assert_eq!(io.read_count(0x2000), 2);
+    }
 }
