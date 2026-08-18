@@ -188,6 +188,9 @@ pub struct NodeMeta {
     pub display_name: Option<String>,
     /// Recommended UI representation for numeric features.
     pub representation: Option<Representation>,
+    /// Node whose write invalidates this node's cached value (`<pInvalidator>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_invalidator: Option<String>,
 }
 
 /// Access privileges for a GenICam node as described in the XML.

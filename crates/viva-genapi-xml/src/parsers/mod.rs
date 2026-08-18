@@ -57,6 +57,8 @@ pub const TAG_P_IS_IMPLEMENTED: &[u8] = b"pIsImplemented";
 pub const TAG_P_IS_AVAILABLE: &[u8] = b"pIsAvailable";
 /// XML element referencing a node whose value locks the feature (RW→RO).
 pub const TAG_P_IS_LOCKED: &[u8] = b"pIsLocked";
+/// XML element referencing a node whose write invalidates this node's cache.
+pub const TAG_P_INVALIDATOR: &[u8] = b"pInvalidator";
 
 /// Handle a `<pIsImplemented>` / `<pIsAvailable>` / `<pIsLocked>` element.
 ///
@@ -318,6 +320,7 @@ pub struct NodeMetaBuilder {
     pub tooltip: Option<String>,
     pub display_name: Option<String>,
     pub representation: Option<Representation>,
+    pub p_invalidator: Option<String>,
 }
 
 impl NodeMetaBuilder {
@@ -364,6 +367,14 @@ impl NodeMetaBuilder {
                 self.representation = Representation::parse(&text);
                 Ok(true)
             }
+            TAG_P_INVALIDATOR => {
+                let text = read_text_start(reader, event)?;
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    self.p_invalidator = Some(trimmed.to_string());
+                }
+                Ok(true)
+            }
             _ => Ok(false),
         }
     }
@@ -376,6 +387,7 @@ impl NodeMetaBuilder {
             tooltip: self.tooltip,
             display_name: self.display_name,
             representation: self.representation,
+            p_invalidator: self.p_invalidator,
         }
     }
 }
