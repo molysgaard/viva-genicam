@@ -592,6 +592,16 @@ impl NodeMap {
         let node = self.get_integer_node(name)?;
         ensure_readable(&node.access, name)?;
         self.ensure_selectors(name, &node.selected_if, io)?;
+        // Registerless (local) node: the value lives in the cache, defaulting
+        // to the static <Value>. Prefer the cache so writes are observable.
+        if node.pvalue.is_none() && node.addressing.is_none() {
+            if let Some(v) = *node.cache.borrow() {
+                return Ok(v);
+            }
+            if let Some(v) = node.value {
+                return Ok(v);
+            }
+        }
         // Return static value if present.
         if let Some(v) = node.value {
             return Ok(v);
@@ -646,6 +656,23 @@ impl NodeMap {
         if let Some(ref pv) = node.pvalue {
             let pv = pv.clone();
             return self.set_integer(&pv, value, io);
+        }
+        // Registerless (local) node: store the value in the cache only — no
+        // register IO. Standard GenICam behaviour for software flags such as
+        // `TLParamsLocked`.
+        if node.addressing.is_none() {
+            if value < node.min || value > node.max {
+                return Err(GenApiError::Range(name.to_string()));
+            }
+            if let Some(inc) = node.inc
+                && inc != 0
+                && (value - node.min) % inc != 0
+            {
+                return Err(GenApiError::Range(name.to_string()));
+            }
+            node.cache.replace(Some(value));
+            self.invalidate_dependents(name);
+            return Ok(());
         }
         let addressing = node
             .addressing

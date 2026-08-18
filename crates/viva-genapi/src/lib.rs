@@ -1271,6 +1271,56 @@ mod tests {
     }
 
     #[test]
+    fn registerless_integer_unlocks_gated_command() {
+        // Mirrors the GigE Vision TLParamsLocked pattern: a registerless local
+        // Integer gates a Command via a `pIsLocked` SwissKnife negation.
+        const XML: &str = r#"
+            <RegisterDescription SchemaMajorVersion="1" SchemaMinorVersion="0" SchemaSubMinorVersion="0">
+                <Integer Name="TLParamsLocked">
+                    <Value>0</Value>
+                    <Min>0</Min>
+                    <Max>1</Max>
+                </Integer>
+                <IntSwissKnife Name="NOT_TLParamsLocked">
+                    <Formula>(TLPL = 0) ? 1 : 0</Formula>
+                    <pVariable Name="TLPL">TLParamsLocked</pVariable>
+                </IntSwissKnife>
+                <Command Name="AcquisitionStart">
+                    <pIsLocked>NOT_TLParamsLocked</pIsLocked>
+                    <pValue>AcqStartReg</pValue>
+                    <CommandValue>1</CommandValue>
+                </Command>
+                <MaskedIntReg Name="AcqStartReg">
+                    <Address>0x4000</Address>
+                    <Length>4</Length>
+                    <AccessMode>RW</AccessMode>
+                    <Bit>0</Bit>
+                </MaskedIntReg>
+            </RegisterDescription>
+        "#;
+
+        let mut nodemap = NodeMap::from(viva_genapi_xml::parse(XML).expect("parse registerless fixture"));
+        let io = MockIo::with_registers(&[(0x4000, vec![0, 0, 0, 0])]);
+
+        // Initially locked (TLParamsLocked == 0).
+        let err = nodemap.exec_command("AcquisitionStart", &io).unwrap_err();
+        match err {
+            GenApiError::Access(msg) => assert!(msg.contains("locked"), "unexpected msg: {msg}"),
+            other => panic!("expected Access error, got {other:?}"),
+        }
+
+        // Registerless write locks TL params → command becomes executable.
+        nodemap.set_integer("TLParamsLocked", 1, &io).unwrap();
+        assert_eq!(nodemap.get_integer("TLParamsLocked", &io).unwrap(), 1);
+        nodemap.exec_command("AcquisitionStart", &io).unwrap();
+
+        // Unlock → command is locked once more.
+        nodemap.set_integer("TLParamsLocked", 0, &io).unwrap();
+        let err = nodemap.exec_command("AcquisitionStart", &io).unwrap_err();
+        assert!(matches!(err, GenApiError::Access(_)));
+    }
+
+    #[test]
     fn nocache_integer_always_rereads() {
         const XML: &str = r#"
             <RegisterDescription SchemaMajorVersion="1" SchemaMinorVersion="0" SchemaSubMinorVersion="0">
