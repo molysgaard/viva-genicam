@@ -460,7 +460,7 @@ pub const FAKE_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <IntReg Name="ExposureAutoReg"><Address>0x20038</Address><Length>4</Length><AccessMode>RW</AccessMode><Sign>Unsigned</Sign><Endianess>BigEndian</Endianess></IntReg>
 
   <IntSwissKnife Name="ExposureAutoActive">
-    <Formula>EA <> 0</Formula>
+    <Formula>EA &lt;&gt; 0</Formula>
     <pVariable Name="EA">ExposureAutoReg</pVariable>
     <Output>Integer</Output>
   </IntSwissKnife>
@@ -490,7 +490,7 @@ pub const FAKE_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <IntReg Name="GainAutoReg"><Address>0x20048</Address><Length>4</Length><AccessMode>RW</AccessMode><Sign>Unsigned</Sign><Endianess>BigEndian</Endianess></IntReg>
 
   <IntSwissKnife Name="GainAutoActive">
-    <Formula>GA <> 0</Formula>
+    <Formula>GA &lt;&gt; 0</Formula>
     <pVariable Name="GA">GainAutoReg</pVariable>
     <Output>Integer</Output>
   </IntSwissKnife>
