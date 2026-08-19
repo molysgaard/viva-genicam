@@ -19,6 +19,9 @@ pub struct Frame {
     pub height: u32,
     /// Pixel format describing how to interpret the payload bytes.
     pub pixel_format: PixelFormat,
+    /// Per-row padding in bytes (from GVSP leader x_padding).
+    /// The actual row stride is (width * bytes_per_pixel + row_padding).
+    pub row_padding: u16,
     /// Optional map of chunk values decoded from the GVSP trailer.
     pub chunks: Option<ChunkMap>,
     /// Device timestamp reported by the camera when available.

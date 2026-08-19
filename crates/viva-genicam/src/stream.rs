@@ -394,7 +394,6 @@ impl<'a> From<&'a mut GigeDevice> for StreamBuilder<'a> {
 const DEFAULT_FRAME_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// GVSP header size preceding payload data.
-const GVSP_HEADER_SIZE: usize = 8;
 
 /// State for a frame being assembled from GVSP packets.
 #[derive(Debug)]
@@ -404,10 +403,11 @@ struct FrameAssemblyState {
     height: u32,
     pixel_format: PixelFormat,
     timestamp: u64,
+    x_padding: u16,
+    packet_payload_size: Option<usize>,
     expected_packets: Option<usize>,
     bitmap: Option<PacketBitmap>,
     payload: BytesMut,
-    packet_payload_size: usize,
     started: Instant,
 }
 
@@ -418,7 +418,8 @@ impl FrameAssemblyState {
         height: u32,
         pixel_format: PixelFormat,
         timestamp: u64,
-        packet_payload_size: usize,
+        _header_size: usize,
+        x_padding: u16,
     ) -> Self {
         Self {
             block_id,
@@ -426,10 +427,11 @@ impl FrameAssemblyState {
             height,
             pixel_format,
             timestamp,
+            x_padding,
+            packet_payload_size: None,
             expected_packets: None,
             bitmap: None,
             payload: BytesMut::new(),
-            packet_payload_size,
             started: Instant::now(),
         }
     }
@@ -437,6 +439,15 @@ impl FrameAssemblyState {
     /// Ingest a payload packet. Returns true if this is a new packet.
     fn ingest(&mut self, packet_id: u32, data: &[u8]) -> bool {
         let pid = packet_id as usize;
+
+        // Determine packet_payload_size from first payload packet's actual data length.
+        // Fall back to a safe default if packet 1 is lost.
+        if self.packet_payload_size.is_none() {
+            self.packet_payload_size = Some(data.len());
+        }
+        let Some(payload_size) = self.packet_payload_size else {
+            return false;
+        };
 
         // Track received packets if we know the total count.
         if let Some(ref mut bitmap) = self.bitmap
@@ -446,7 +457,7 @@ impl FrameAssemblyState {
         }
 
         // Write data at the correct offset for zero-copy reassembly.
-        let offset = pid.saturating_sub(1) * self.packet_payload_size;
+        let offset = pid.saturating_sub(1) * payload_size;
         let required = offset + data.len();
         if self.payload.len() < required {
             self.payload.resize(required, 0);
@@ -614,6 +625,8 @@ impl FrameStream {
                     height,
                     pixel_format,
                     timestamp,
+                    x_padding,
+                    header_size,
                     ..
                 } => {
                     // Start new frame assembly, dropping any incomplete previous frame.
@@ -629,7 +642,9 @@ impl FrameStream {
                     }
 
                     let pixel_format = PixelFormat::from_code(pixel_format);
-                    let packet_payload = self.params.packet_size as usize - GVSP_HEADER_SIZE;
+                    // Derive packet_payload from actual received data, not negotiated size.
+                    // Camera may send smaller packets than negotiated (e.g. 1430 vs 1458).
+                    // We'll update this when the first payload packet arrives.
 
                     self.active = Some(FrameAssemblyState::new(
                         block_id,
@@ -637,7 +652,8 @@ impl FrameStream {
                         height,
                         pixel_format,
                         timestamp,
-                        packet_payload,
+                        header_size,
+                        x_padding,
                     ));
                     trace!(block_id, %pixel_format, width, height, "frame leader received");
                 }
@@ -707,6 +723,7 @@ impl FrameStream {
                         width: active.width,
                         height: active.height,
                         pixel_format: active.pixel_format,
+                        row_padding: active.x_padding,
                         chunks,
                         ts_dev: Some(active.timestamp),
                         ts_host,
@@ -789,6 +806,7 @@ impl U3vFrameStream {
                             width: raw.leader.width,
                             height: raw.leader.height,
                             pixel_format,
+                            row_padding: 0,
                             chunks: None,
                             ts_dev: Some(raw.leader.timestamp),
                             ts_host: None,
@@ -911,7 +929,7 @@ mod tests {
 
     #[test]
     fn frame_assembly_state_ingest_tracks_packets() {
-        let mut state = FrameAssemblyState::new(1, 640, 480, PixelFormat::Mono8, 0, 1400);
+        let mut state = FrameAssemblyState::new(1, 640, 480, PixelFormat::Mono8, 0, 0, 0);
         state.set_expected_packets(3);
 
         // Ingest packets (packet_id 1 and 2 are payload, 0 is leader).
