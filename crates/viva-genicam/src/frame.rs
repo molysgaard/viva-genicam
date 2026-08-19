@@ -265,6 +265,7 @@ mod tests {
             width,
             height,
             pixel_format,
+            row_padding: 0,
             chunks: None,
             ts_dev: None,
             ts_host: None,

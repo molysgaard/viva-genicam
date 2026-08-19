@@ -284,6 +284,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     width: active.width,
                     height: active.height,
                     pixel_format: active.pixel_format,
+                    row_padding: 0,
                     chunks: None,
                     ts_dev,
                     ts_host,

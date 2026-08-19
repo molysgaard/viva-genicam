@@ -966,7 +966,7 @@ mod tests {
 
     #[test]
     fn frame_assembly_state_timeout() {
-        let state = FrameAssemblyState::new(1, 640, 480, PixelFormat::Mono8, 0, 1400);
+        let state = FrameAssemblyState::new(1, 640, 480, PixelFormat::Mono8, 0, 0, 0);
         assert!(!state.is_expired(Duration::from_secs(10)));
         assert!(state.is_expired(Duration::ZERO));
     }
