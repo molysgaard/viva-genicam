@@ -158,6 +158,8 @@ pub enum GvspPacket {
         width: u32,
         height: u32,
         pixel_format: u32,
+        x_padding: u16,
+        header_size: usize,
     },
     /// Payload data packet carrying pixel bytes.
     Payload {
@@ -233,7 +235,13 @@ pub fn parse_packet(payload: &[u8]) -> Result<GvspPacket, GvspError> {
     let payload_type = (u16::from_be_bytes([payload[0], payload[1]]) >> 4) as u8;
 
     match packet_format {
-        0x01 => parse_leader(packet_id, block_id, payload_type, &payload[data_offset..]),
+        0x01 => {
+            let mut leader = parse_leader(packet_id, block_id, payload_type, &payload[data_offset..])?;
+            if let GvspPacket::Leader { ref mut header_size, .. } = leader {
+                *header_size = data_offset;
+            }
+            Ok(leader)
+        }
         0x03 => parse_payload(packet_id, block_id, &payload[data_offset..]),
         0x02 => parse_trailer(packet_id, block_id, &payload[data_offset..]),
         _ => Err(GvspError::Unsupported("packet format")),
@@ -258,6 +266,9 @@ fn parse_leader(
     _payload_type_header: u8,
     payload: &[u8],
 ) -> Result<GvspPacket, GvspError> {
+    // Minimum leader payload is 24 bytes (GigE Vision 1.x).
+    // Extended leaders (36 bytes, GigE Vision 2.0+) carry x_offset, y_offset,
+    // x_padding, and y_padding after the core fields.
     if payload.len() < 24 {
         return Err(GvspError::Invalid("leader payload truncated"));
     }
@@ -271,6 +282,14 @@ fn parse_leader(
     let pixel_format = cursor.get_u32();
     let width = cursor.get_u32();
     let height = cursor.get_u32();
+    // x_padding is only present in extended leaders (≥ 36 bytes)
+    let x_padding = if payload.len() >= 36 {
+        let _x_offset = cursor.get_u32();
+        let _y_offset = cursor.get_u32();
+        cursor.get_u16()
+    } else {
+        0
+    };
     Ok(GvspPacket::Leader {
         block_id,
         packet_id,
@@ -279,6 +298,8 @@ fn parse_leader(
         width,
         height,
         pixel_format,
+        x_padding,
+        header_size: 0, // overwritten by parse_packet caller
     })
 }
 
