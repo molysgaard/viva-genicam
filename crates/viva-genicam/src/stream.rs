@@ -701,6 +701,25 @@ impl FrameStream {
                         warn!(block_id, status, "trailer reported non-zero status");
                     }
 
+                    // Completeness check: drop the frame if the received payload
+                    // is shorter than the expected image size (packet loss truncated
+                    // the frame). Otherwise a truncated frame would be returned and
+                    // only fail later inside to_rgb8(), killing the whole stream.
+                    if let Some(bpp) = active.pixel_format.bytes_per_pixel() {
+                        let expected = (active.height as usize)
+                            * (active.width as usize * bpp + active.x_padding as usize);
+                        if active.payload.len() < expected {
+                            warn!(
+                                block_id,
+                                got = active.payload.len(),
+                                expected,
+                                "incomplete frame dropped"
+                            );
+                            self.stats.record_drop();
+                            continue;
+                        }
+                    }
+
                     // Build the frame.
                     let ts_host = self
                         .time_sync
