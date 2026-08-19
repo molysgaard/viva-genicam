@@ -5,7 +5,7 @@ use std::error::Error;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use viva_genapi_xml::{self, Addressing, NodeDecl};
+use viva_genapi_xml::{self, AddressTerm, NodeDecl};
 use viva_genicam::genapi::{GenApiError, Node, NodeMap, RegisterIo};
 use viva_genicam::gige::GigeDevice;
 use viva_genicam::{Camera, GigeRegisterIo};
@@ -151,11 +151,15 @@ fn collect_indirect_integers(model: &viva_genapi_xml::XmlModel) -> Vec<(String, 
     for decl in &model.nodes {
         if let NodeDecl::Integer {
             name,
-            addressing: Some(Addressing::Indirect { p_address_node, .. }),
+            addressing: Some(addressing),
             ..
         } = decl
         {
-            result.push((name.to_string(), p_address_node.to_string()));
+            for term in &addressing.terms {
+                if let AddressTerm::PAddress(provider) = term {
+                    result.push((name.to_string(), provider.clone()));
+                }
+            }
         }
     }
     result
@@ -163,17 +167,22 @@ fn collect_indirect_integers(model: &viva_genapi_xml::XmlModel) -> Vec<(String, 
 
 fn print_indirect_nodes(node: Option<&Node>) {
     if let Some(Node::Integer(viva_genicam::genapi::IntegerNode {
-        addressing:
-            Some(Addressing::Indirect {
-                p_address_node,
-                len,
-            }),
+        addressing: Some(addressing),
         ..
     })) = node
     {
+        let providers: Vec<&str> = addressing
+            .terms
+            .iter()
+            .filter_map(|t| match t {
+                AddressTerm::PAddress(provider) => Some(provider.as_str()),
+                _ => None,
+            })
+            .collect();
         println!(
-            "Gain uses indirect addressing via {p_address_node} ({} bytes)",
-            len
+            "Gain uses indirect addressing via {} ({} bytes)",
+            providers.join(", "),
+            addressing.len
         );
     }
 }

@@ -5,7 +5,7 @@ use std::error::Error;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use viva_genapi_xml::Addressing;
+use viva_genapi_xml::AddressTerm;
 use viva_genicam::genapi::{GenApiError, Node, NodeMap, RegisterIo};
 use viva_genicam::gige::GigeDevice;
 use viva_genicam::sfnc;
@@ -32,16 +32,17 @@ fn run_mock() -> Result<(), Box<dyn Error>> {
                 <EnumEntry Name="Blue" Value="2" />
             </Enumeration>
             <Integer Name="Gain">
+                <IntSwissKnife Name="GainAddress">
+                    <pVariable Name="SEL">GainSelector</pVariable>
+                    <Formula>(SEL = 0) ? 0x310 : ((SEL = 1) ? 0x314 : 0x318)</Formula>
+                </IntSwissKnife>
                 <Length>2</Length>
                 <AccessMode>RW</AccessMode>
                 <Min>0</Min>
                 <Max>48</Max>
                 <pSelected>GainSelector</pSelected>
                 <Selected>All</Selected>
-                <Address>0x310</Address>
                 <Selected>Red</Selected>
-                <Address>0x314</Address>
-                <Selected>Blue</Selected>
             </Integer>
         </RegisterDescription>
     "#;
@@ -138,23 +139,24 @@ fn run_real() -> Result<(), Box<dyn Error>> {
 fn print_gain_addressing(nodemap: &NodeMap) {
     if let Some(Node::Integer(node)) = nodemap.node(sfnc::GAIN) {
         match &node.addressing {
-            Some(Addressing::Fixed { address, len }) => {
-                println!("Gain uses fixed address 0x{address:08X} ({} bytes)", len);
-            }
-            Some(Addressing::BySelector { selector, map }) => {
-                println!("Gain addresses by selector {selector}:");
-                for (value, (addr, len)) in map {
-                    println!("  {value:>8} -> 0x{addr:08X} ({} bytes)", len);
-                }
-            }
-            Some(Addressing::Indirect {
-                p_address_node,
-                len,
-            }) => {
+            Some(addressing) => {
                 println!(
-                    "Gain resolves address via {p_address_node} ({} bytes per register)",
-                    len
+                    "Gain address = sum of {} terms ({} bytes):",
+                    addressing.terms.len(),
+                    addressing.len
                 );
+                for term in &addressing.terms {
+                    match term {
+                        AddressTerm::Fixed(addr) => println!("  fixed      0x{addr:08X}"),
+                        AddressTerm::PAddress(provider) => println!("  pAddress   {provider}"),
+                        AddressTerm::IntSwissKnife(sk) => {
+                            println!("  IntSwissKnife {} = {}", sk.name, sk.expr)
+                        }
+                        AddressTerm::PIndex { node, offset } => {
+                            println!("  pIndex     {node} * {offset}")
+                        }
+                    }
+                }
             }
             None => {
                 println!("Gain has no direct addressing (pValue-backed)");
