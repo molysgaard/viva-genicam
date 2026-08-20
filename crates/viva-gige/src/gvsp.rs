@@ -236,8 +236,13 @@ pub fn parse_packet(payload: &[u8]) -> Result<GvspPacket, GvspError> {
 
     match packet_format {
         0x01 => {
-            let mut leader = parse_leader(packet_id, block_id, payload_type, &payload[data_offset..])?;
-            if let GvspPacket::Leader { ref mut header_size, .. } = leader {
+            let mut leader =
+                parse_leader(packet_id, block_id, payload_type, &payload[data_offset..])?;
+            if let GvspPacket::Leader {
+                ref mut header_size,
+                ..
+            } = leader
+            {
                 *header_size = data_offset;
             }
             Ok(leader)
@@ -312,13 +317,29 @@ fn parse_payload(packet_id: u32, block_id: u64, payload: &[u8]) -> Result<GvspPa
 }
 
 fn parse_trailer(packet_id: u32, block_id: u64, payload: &[u8]) -> Result<GvspPacket, GvspError> {
-    if payload.len() < 2 {
+    // GVSP Image trailer body (see viva-fake-gige + Hikrobot captures):
+    //   u16 status
+    //   u16 payload_type   (bit 0x4000 => chunk data follows)
+    //   u32 size_y         (plus optional vendor padding)
+    //   [chunk blocks...]  only when payload_type & 0x4000
+    //
+    // Previously everything after `status` was passed to `parse_chunks`, so a
+    // plain Image trailer (payload_type=0x0001, size_y≈height) was misread as
+    // Timestamp chunk id 0x0001 with a huge length → "chunk data truncated".
+    if payload.len() < 4 {
         return Err(GvspError::Invalid("trailer truncated"));
     }
-    let mut cursor = payload;
-    let status = cursor.get_u16();
-    let chunk_data = if payload.len() > 2 {
-        Bytes::copy_from_slice(&payload[2..])
+    let status = u16::from_be_bytes([payload[0], payload[1]]);
+    let payload_type = u16::from_be_bytes([payload[2], payload[3]]);
+    const CHUNK_DATA_FLAG: u16 = 0x4000;
+    let chunk_data = if payload_type & CHUNK_DATA_FLAG != 0 {
+        // Fixed header is status + payload_type + size_y (8 bytes), matching
+        // the fake GigE camera layout. Remaining bytes are chunk blocks.
+        if payload.len() > 8 {
+            Bytes::copy_from_slice(&payload[8..])
+        } else {
+            Bytes::new()
+        }
     } else {
         Bytes::new()
     };
