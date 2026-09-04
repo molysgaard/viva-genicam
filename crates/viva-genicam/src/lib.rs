@@ -727,6 +727,7 @@ pub struct GigeRegisterIo {
     handle: tokio::runtime::Handle,
     device: Arc<Mutex<GigeDevice>>,
     heartbeat_stop: Arc<AtomicBool>,
+    heartbeat_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl GigeRegisterIo {
@@ -738,7 +739,7 @@ impl GigeRegisterIo {
         // GigE Vision CCP heartbeat: re-assert control access every second so
         // the camera does not release control (default heartbeat timeout is
         // ~3 s) and stop the acquisition/stream.
-        {
+        let heartbeat_thread = {
             let device = Arc::clone(&device);
             let handle = handle.clone();
             let stop = Arc::clone(&heartbeat_stop);
@@ -748,7 +749,16 @@ impl GigeRegisterIo {
                     const CCP_REGISTER: u32 = 0x0A00;
                     const CCP_CONTROL_EXCLUSIVE: u32 = 0x06;
                     while !stop.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(1000));
+                        // Short sleeps so Drop can join promptly after stop is set.
+                        for _ in 0..10 {
+                            if stop.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
                         if let Ok(mut guard) = device.lock() {
                             let _ = handle.block_on(
                                 guard.write_register(CCP_REGISTER, CCP_CONTROL_EXCLUSIVE),
@@ -756,13 +766,14 @@ impl GigeRegisterIo {
                         }
                     }
                 })
-                .expect("spawn gige ccp heartbeat thread");
-        }
+                .expect("spawn gige ccp heartbeat thread")
+        };
 
         Self {
             handle,
             device,
             heartbeat_stop,
+            heartbeat_thread: Some(heartbeat_thread),
         }
     }
 
@@ -786,6 +797,9 @@ impl GigeRegisterIo {
 impl Drop for GigeRegisterIo {
     fn drop(&mut self) {
         self.heartbeat_stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.heartbeat_thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
